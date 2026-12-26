@@ -1,10 +1,11 @@
-//! 界面骨架:左侧导航、右侧页面、底部日志。
+//! 界面骨架:左侧导航、右侧页面、右下角的运行日志。
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use cpui::{App, Appearance, IconName, Ui};
+use cpui::{App, Appearance, Color, Corners, IconName, Rect, Ui};
 
 use crate::log::{Level, Log};
+use crate::logo::{self, Ink};
 use crate::memory;
 use crate::page::{self, PAGES, Page};
 use crate::tasks::{Event, Tasks};
@@ -15,11 +16,9 @@ const APPEARANCES: [(Appearance, &str); 3] =
 const MEMORY_REFRESH: Duration = Duration::from_secs(2);
 
 pub struct ToolApp {
-    started: Instant,
     page: Page,
     appearance: Appearance,
     log: Log,
-    log_open: bool,
     tasks: Tasks,
     probing: bool,
 }
@@ -27,11 +26,9 @@ pub struct ToolApp {
 impl ToolApp {
     pub fn new() -> Self {
         let mut app = Self {
-            started: Instant::now(),
             page: Page::Accounts,
             appearance: Appearance::System,
             log: Log::default(),
-            log_open: true,
             tasks: Tasks::new(),
             probing: false,
         };
@@ -40,7 +37,7 @@ impl ToolApp {
     }
 
     fn write(&mut self, level: Level, text: impl Into<String>) {
-        self.log.push(self.started.elapsed().as_secs(), level, text);
+        self.log.push(level, text);
     }
 
     fn handle(&mut self, event: Event) {
@@ -56,7 +53,7 @@ impl ToolApp {
                             "可以连上 Steam，用时 {:.1} 秒，出口地区 {country}{route}",
                             probe.elapsed.as_secs_f64()
                         );
-                        self.write(Level::Info, text);
+                        self.write(Level::Success, text);
                     }
                     Err(error) => self.write(Level::Error, error),
                 }
@@ -66,7 +63,8 @@ impl ToolApp {
 
     fn sidebar(&mut self, ui: &mut Ui<'_>) {
         ui.column().w(208).h_fill().p(8).gap(2).bg_surface().children(|ui| {
-            ui.row().w_fill().px(8).py(10).children(|ui| {
+            ui.row().w_fill().px(8).py(10).gap(10).items_center().children(|ui| {
+                brand(ui, 28.0);
                 ui.heading("Steam 工具台");
             });
             let mut group = "";
@@ -119,7 +117,7 @@ impl ToolApp {
         });
         ui.card().children(|ui| {
             ui.heading("Steam 连接检测");
-            ui.text("用匿名身份连一次 Steam，不登录任何账号。结果写在下面的日志里。").muted();
+            ui.text("用匿名身份连一次 Steam，不登录任何账号。结果写在右下角的运行日志里。").muted();
             let button = ui.button("检测连接").icon(IconName::Globe).primary().loading(self.probing);
             if button.clicked() && !self.probing {
                 let waker = ui.waker();
@@ -133,39 +131,19 @@ impl ToolApp {
             }
         });
     }
+}
 
-    fn log_pane(&mut self, ui: &mut Ui<'_>) {
-        ui.separator();
-        ui.row().w_fill().px(16).py(6).gap(8).children(|ui| {
-            ui.text("运行日志").font_medium();
-            ui.text(self.log.len()).muted();
-            ui.spacer();
-            if ui.button("清空").small().ghost().clicked() {
-                self.log.clear();
-            }
-            if ui.button(if self.log_open { "收起" } else { "展开" }).small().ghost().clicked() {
-                self.log_open = !self.log_open;
-            }
-        });
-        if !self.log_open {
-            return;
+fn brand(ui: &mut Ui<'_>, size: f32) {
+    let scale = size / logo::GRID;
+    ui.canvas(size, size).pointer_events_none().paint(|p| {
+        for shape in &logo::SHAPES {
+            let rect = Rect::new(shape.x * scale, shape.y * scale, shape.w * scale, shape.h * scale);
+            let (top, bottom) = (shape.top * scale, shape.bottom * scale);
+            let corners = Corners { top_left: top, top_right: top, bottom_right: bottom, bottom_left: bottom };
+            let rgb = if shape.ink == Ink::Plate { logo::PLATE_RGB } else { logo::MARK_RGB };
+            p.rounded(rect, corners, Color::hex(rgb));
         }
-        let danger = ui.theme().danger;
-        ui.column().w_fill().h(132).px(16).pb(8).children(|ui| {
-            // 最新的在最上面
-            let count = self.log.len();
-            ui.list(count).row_height(22).fill().show(|ui, i| {
-                let Some(line) = self.log.get(count - 1 - i) else { return };
-                ui.row().fill().gap(12).children(|ui| {
-                    ui.text(format_args!("{:02}:{:02}:{:02}", line.at / 3600, line.at / 60 % 60, line.at % 60)).muted();
-                    let text = ui.text(&line.text).truncate();
-                    if line.level == Level::Error {
-                        text.text_color(danger);
-                    }
-                });
-            });
-        });
-    }
+    });
 }
 
 impl App for ToolApp {
@@ -176,11 +154,9 @@ impl App for ToolApp {
         ui.row().fill().children(|ui| {
             self.sidebar(ui);
             ui.vertical_separator();
-            ui.column().fill().children(|ui| {
-                self.content(ui);
-                self.log_pane(ui);
-            });
+            self.content(ui);
         });
+        self.log.show(ui);
     }
 }
 
@@ -199,8 +175,9 @@ mod tests {
     fn render(app: &mut ToolApp, theme: Theme, name: &str) -> Vec<u32> {
         let mut target = Offscreen::new(SIZE.0, SIZE.1, 1.0).unwrap();
         let mut context = Context::new(theme);
-        context.frame(&mut target, app);
-        context.frame(&mut target, app);
+        for _ in 0..3 {
+            context.frame(&mut target, app);
+        }
         let shot = target.snapshot();
         if let Some(dir) = std::env::var_os("STEAM_TOOLS_SHOTS") {
             save_bmp(&Path::new(&dir).join(format!("{name}.bmp")), shot.width, shot.height, &shot.pixels);
@@ -239,6 +216,17 @@ mod tests {
         app.handle(Event::ProbeFinished(Err("连接 Steam 超时".to_owned())));
         assert!(!app.probing);
         let (_, dark) = theme::themes();
-        render(&mut app, dark, "settings-dark");
+        let closed = render(&mut app, dark, "settings-dark");
+        app.write(
+            Level::Warn,
+            "这是一条比较长的警告，用来看看在面板里换行之后的样子是不是还能读，一行放不下就折到下一行",
+        );
+        app.log.toggle();
+        assert!(closed != render(&mut app, dark, "log-dark"));
+        let (light, _) = theme::themes();
+        for i in 0..60 {
+            app.write(Level::Info, format!("第 {i} 条"));
+        }
+        render(&mut app, light, "log-light");
     }
 }

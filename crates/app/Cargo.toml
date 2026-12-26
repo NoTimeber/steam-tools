@@ -9,6 +9,7 @@ publish.workspace = true
 cpui = "=0.4.3"
 steam = { path = "../steam" }
 tokio = { version = "1.47", features = ["rt-multi-thread"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -17,3 +18,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
+
+[build-dependencies]
+winresource = "0.1"
