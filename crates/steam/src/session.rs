@@ -1,0 +1,286 @@
+//! 登录一个账号并守着这条连接。
+
+use std::io::Cursor;
+use std::pin::Pin;
+use std::time::Duration;
+
+use futures_util::{Stream, StreamExt};
+use steam_vent::auth::{
+    AuthConfirmationHandler, ConfirmationAction, ConfirmationMethod, NullGuardDataStore,
+    UserProvidedAuthConfirmationHandler,
+};
+use steam_vent::{
+    Connection, ConnectionError, ConnectionTrait, EResult, LoginError, NetworkError, ReadonlyConnection,
+};
+use steam_vent_proto::steammessages_auth_steamclient::{
+    CAuthentication_AccessToken_GenerateForApp_Request, ETokenRenewalType,
+};
+use steam_vent_proto::steammessages_clientserver::CMsgClientWalletInfoUpdate;
+use steam_vent_proto::steammessages_clientserver_login::{
+    CMsgClientAccountInfo, CMsgClientLogOff, CMsgClientLoggedOff,
+};
+use tokio::time::timeout;
+
+use crate::cm;
+use crate::transport::{ConnectError, Link, Proxy, connect};
+
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// 用什么登录。
+pub enum Credentials {
+    /// 上次登录留下的令牌
+    Token(String),
+    /// 密码,加上手机令牌 / 邮箱验证码(没有为空)
+    Password { password: String, code: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailKind {
+    /// 要验证码
+    NeedCode,
+    WrongCode,
+    WrongPassword,
+    /// 保存的令牌失效了,要改用密码
+    TokenRejected,
+    RateLimited,
+    /// 账号被封、被锁、被顶下线等,重试也没用
+    Account,
+    /// 网络、代理、Steam 忙,过会可以再试
+    Network,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{text}")]
+pub struct Failure {
+    pub kind: FailKind,
+    pub text: String,
+}
+
+impl Failure {
+    fn new(kind: FailKind, text: impl Into<String>) -> Self {
+        Self { kind, text: text.into() }
+    }
+}
+
+/// Steam 的结果码分类。`token`:是在用令牌登录。
+pub fn classify(result: EResult, token: bool) -> Failure {
+    use FailKind::*;
+    let (kind, text) = match result {
+        EResult::InvalidPassword | EResult::AccessDenied | EResult::Expired | EResult::Revoked if token => {
+            (TokenRejected, "登录令牌已失效")
+        }
+        EResult::InvalidPassword | EResult::IllegalPassword => (WrongPassword, "账号或密码不对"),
+        EResult::AccountLogonDenied
+        | EResult::AccountLoginDeniedNeedTwoFactor
+        | EResult::AccountLogonDeniedVerifiedEmailRequired => (NeedCode, "需要验证码"),
+        EResult::TwoFactorCodeMismatch | EResult::InvalidLoginAuthCode | EResult::ExpiredLoginAuthCode => {
+            (WrongCode, "验证码不对")
+        }
+        EResult::RateLimitExceeded
+        | EResult::AccountLoginDeniedThrottle
+        | EResult::LimitExceeded
+        | EResult::AccountActivityLimitExceeded => (RateLimited, "登录太频繁，被 Steam 限制了"),
+        EResult::LoggedInElsewhere | EResult::LogonSessionReplaced | EResult::AlreadyLoggedInElsewhere => {
+            (Account, "账号在别处登录，这边被顶下线")
+        }
+        EResult::Banned | EResult::AccountDisabled | EResult::Suspended => (Account, "账号被封禁或停用"),
+        EResult::AccountLockedDown => (Account, "账号被锁定"),
+        EResult::AccountNotFound | EResult::AccountHasBeenDeleted => (Account, "账号不存在"),
+        EResult::PasswordRequiredToKickSession => (Account, "账号正在别处使用"),
+        _ => return Failure::new(Network, format!("Steam 返回 {result:?}")),
+    };
+    Failure::new(kind, text)
+}
+
+fn failure_of(error: ConnectionError, token: bool) -> Failure {
+    match error {
+        ConnectionError::Network(NetworkError::ApiError(result)) => classify(result, token),
+        ConnectionError::LoginError(LoginError::Unknown(result)) => classify(result, token),
+        // steam-vent 把密码错、停用、锁定合成了一种
+        ConnectionError::LoginError(LoginError::InvalidCredentials) if !token => {
+            Failure::new(FailKind::WrongPassword, "密码不对，或账号被停用、锁定")
+        }
+        ConnectionError::LoginError(LoginError::InvalidCredentials | LoginError::InvalidSteamId)
+        | ConnectionError::AccessToken(_) => Failure::new(FailKind::TokenRejected, "登录令牌已失效"),
+        ConnectionError::LoginError(LoginError::RateLimited) => classify(EResult::RateLimitExceeded, token),
+        ConnectionError::LoginError(LoginError::SteamGuardRequired)
+        | ConnectionError::UnsupportedConfirmationAction(_) => {
+            classify(EResult::AccountLoginDeniedNeedTwoFactor, token)
+        }
+        other => Failure::new(FailKind::Network, format!("登录没完成：{other}")),
+    }
+}
+
+impl From<ConnectError> for Failure {
+    fn from(error: ConnectError) -> Self {
+        Self::new(FailKind::Network, error.to_string())
+    }
+}
+
+/// 没有验证码时用:什么都不处理,需要验证码的登录会马上失败。
+struct NoCode;
+
+impl AuthConfirmationHandler for NoCode {
+    async fn handle_confirmation(self, _allowed: &[ConfirmationMethod]) -> Option<ConfirmationAction> {
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Profile { persona: String, country: String },
+    Wallet { has_wallet: bool, balance: f64, currency: i64 },
+    /// 被 Steam 登出
+    LoggedOff(Failure),
+    /// 连接断了
+    Closed,
+}
+
+type Events<T> = Pin<Box<dyn Stream<Item = Result<T, NetworkError>> + Send>>;
+
+/// 已登录的连接。丢掉它连接就关闭。
+pub struct Online {
+    connection: Connection,
+    link: Link,
+    profile: Events<CMsgClientAccountInfo>,
+    wallet: Events<CMsgClientWalletInfoUpdate>,
+    logged_off: Events<CMsgClientLoggedOff>,
+}
+
+/// 网页登录状态。
+pub struct WebLogin {
+    pub cookie_header: String,
+    /// Steam 顺便换了新的登录令牌时才有
+    pub refresh_token: Option<String>,
+}
+
+pub async fn log_in(account: &str, credentials: Credentials, proxy: Option<&Proxy>) -> Result<Online, Failure> {
+    let work = async {
+        let server = cm::pick_server().await.map_err(|error| Failure::new(FailKind::Network, error.to_string()))?;
+        let (connection, link) = connect(&server, proxy).await?;
+        // 登录回复之后马上就会来这些消息,要先订阅
+        let profile: Events<_> = Box::pin(connection.on::<CMsgClientAccountInfo>());
+        let wallet: Events<_> = Box::pin(connection.on::<CMsgClientWalletInfoUpdate>());
+        let logged_off: Events<_> = Box::pin(connection.on::<CMsgClientLoggedOff>());
+        let closed = link.closed.clone();
+        let login = async {
+            match credentials {
+                Credentials::Token(token) => {
+                    connection.access(account, &token).await.map_err(|error| failure_of(error, true))
+                }
+                Credentials::Password { password, code } if code.is_empty() => connection
+                    .login(account, &password, NullGuardDataStore, NoCode)
+                    .await
+                    .map_err(|error| failure_of(error, false)),
+                Credentials::Password { password, code } => {
+                    let input = Cursor::new(format!("{code}\n").into_bytes());
+                    let handler = UserProvidedAuthConfirmationHandler::new(input, tokio::io::sink());
+                    connection
+                        .login(account, &password, NullGuardDataStore, handler)
+                        .await
+                        .map_err(|error| failure_of(error, false))
+                }
+            }
+        };
+        let connection = tokio::select! {
+            result = login => result?,
+            () = closed.cancelled() => return Err(Failure::new(FailKind::Network, "登录途中连接断了")),
+        };
+        Ok(Online { connection, link, profile, wallet, logged_off })
+    };
+    timeout(LOGIN_TIMEOUT, work).await.unwrap_or_else(|_| Err(Failure::new(FailKind::Network, "登录超时")))
+}
+
+impl Online {
+    pub fn steam_id(&self) -> String {
+        self.connection.steam_id().steam64().to_string()
+    }
+
+    /// 下次免密码登录用的令牌。
+    pub fn refresh_token(&self) -> String {
+        self.connection.access_token().unwrap_or_default().to_owned()
+    }
+
+    /// 换网页 cookie;快过期的登录令牌 Steam 会顺便换新。
+    pub async fn web_login(&self) -> Result<WebLogin, Failure> {
+        let steam_id = self.connection.steam_id().steam64();
+        let mut request = CAuthentication_AccessToken_GenerateForApp_Request::new();
+        request.set_refresh_token(self.refresh_token());
+        request.set_steamid(steam_id);
+        request.set_renewal_type(ETokenRenewalType::k_ETokenRenewalType_Allow);
+        let mut reply = self
+            .connection
+            .service_method(request)
+            .await
+            .map_err(|error| failure_of(ConnectionError::Network(error), true))?;
+        let access = reply.take_access_token();
+        if access.is_empty() {
+            return Err(Failure::new(FailKind::Network, "Steam 没给网页登录令牌"));
+        }
+        let session_id: String = random_session_id();
+        Ok(WebLogin {
+            cookie_header: format!("steamLoginSecure={steam_id}%7C%7C{access}; sessionid={session_id}"),
+            refresh_token: Some(reply.take_refresh_token()).filter(|token| !token.is_empty()),
+        })
+    }
+
+    pub async fn next_event(&mut self) -> Event {
+        loop {
+            tokio::select! {
+                Some(message) = self.profile.next() => if let Ok(info) = message {
+                    return Event::Profile {
+                        persona: info.persona_name().to_owned(),
+                        country: info.ip_country().to_owned(),
+                    };
+                },
+                Some(message) = self.wallet.next() => if let Ok(info) = message {
+                    let cents = info.balance64.unwrap_or_else(|| i64::from(info.balance()));
+                    return Event::Wallet {
+                        has_wallet: info.has_wallet(),
+                        balance: cents as f64 / 100.0,
+                        currency: i64::from(info.currency()),
+                    };
+                },
+                Some(message) = self.logged_off.next() => if let Ok(info) = message {
+                    let result = EResult::try_from(info.eresult()).unwrap_or(EResult::Invalid);
+                    return Event::LoggedOff(classify(result, true));
+                },
+                () = self.link.closed.cancelled() => return Event::Closed,
+            }
+        }
+    }
+
+    pub async fn log_off(self) {
+        // 连不上也无所谓,丢掉连接 Steam 过会自己会发现
+        let _ = timeout(Duration::from_secs(3), self.connection.send(CMsgClientLogOff::new())).await;
+    }
+}
+
+/// 24 位十六进制的随机 sessionid。
+fn random_session_id() -> String {
+    let mut bytes = [0_u8; 12];
+    // 系统随机数几乎不会失败;真失败了全 0 也只是一个弱的防跨站串
+    let _ = getrandom::fill(&mut bytes);
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_account_problems_stop_retrying() {
+        assert_eq!(classify(EResult::InvalidPassword, true).kind, FailKind::TokenRejected);
+        assert_eq!(classify(EResult::InvalidPassword, false).kind, FailKind::WrongPassword);
+        assert_eq!(classify(EResult::LogonSessionReplaced, true).kind, FailKind::Account);
+        assert_eq!(classify(EResult::TryAnotherCM, false).kind, FailKind::Network);
+        assert_eq!(classify(EResult::RateLimitExceeded, false).kind, FailKind::RateLimited);
+    }
+
+    #[test]
+    fn session_ids_are_random_hex() {
+        let (one, two) = (random_session_id(), random_session_id());
+        assert_eq!(one.len(), 24);
+        assert_ne!(one, two);
+    }
+}

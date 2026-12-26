@@ -3,8 +3,11 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use steam_vent::{Connection, ConnectionError, ServerDiscoveryError, ServerList};
+use steam_vent::{ConnectionError, ServerDiscoveryError, ServerList};
+use tokio::sync::Mutex;
 use tokio::time::timeout;
+
+use crate::transport::{ConnectError, connect};
 
 const DISCOVER_TIMEOUT: Duration = Duration::from_secs(8);
 const LOGON_TIMEOUT: Duration = Duration::from_secs(20);
@@ -16,6 +19,8 @@ pub enum CmError {
     ServerList(#[from] ServerDiscoveryError),
     #[error("连接 Steam 失败：{0}")]
     Connection(#[from] ConnectionError),
+    #[error("{0}")]
+    Connect(#[from] ConnectError),
     #[error("连接 Steam 超时")]
     Timeout,
 }
@@ -48,6 +53,32 @@ pub async fn server_list() -> Result<(ServerList, bool), CmError> {
 pub async fn probe_anonymous() -> Result<Probe, CmError> {
     let started = Instant::now();
     let (servers, used_fallback) = server_list().await?;
-    let connection = timeout(LOGON_TIMEOUT, Connection::anonymous(&servers)).await.map_err(|_| CmError::Timeout)??;
+    let login = async {
+        let (connection, link) = connect(&address_of(&servers), None).await?;
+        Ok::<_, CmError>((connection.anonymous().await?, link))
+    };
+    let (connection, _link) = timeout(LOGON_TIMEOUT, login).await.map_err(|_| CmError::Timeout)??;
     Ok(Probe { used_fallback, country: connection.ip_country_code().unwrap_or_default(), elapsed: started.elapsed() })
+}
+
+const LIST_TTL: Duration = Duration::from_secs(3600);
+
+/// 取一台 CM 服务器(`host:port`),每次换一台。列表缓存一小时,用的是备用服务器就下次重新查。
+pub async fn pick_server() -> Result<String, CmError> {
+    static CACHE: Mutex<Option<(ServerList, Instant)>> = Mutex::const_new(None);
+    let mut cache = CACHE.lock().await;
+    if let Some((list, at)) = &*cache
+        && at.elapsed() < LIST_TTL
+    {
+        return Ok(address_of(list));
+    }
+    let (list, used_fallback) = server_list().await?;
+    let address = address_of(&list);
+    *cache = (!used_fallback).then(|| (list, Instant::now()));
+    Ok(address)
+}
+
+fn address_of(list: &ServerList) -> String {
+    let url = list.pick_ws();
+    url.trim_start_matches("wss://").trim_end_matches("/cmsocket/").to_owned()
 }
