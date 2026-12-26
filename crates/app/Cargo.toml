@@ -1,0 +1,19 @@
+[package]
+name = "steam-tools"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# CPUI 还在快速变化,锁定确切版本
+cpui = "=0.4.3"
+steam = { path = "../steam" }
+tokio = { version = "1.47", features = ["rt-multi-thread"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
