@@ -50,11 +50,22 @@ async function lzmaDecompress(input: Buffer): Promise<Buffer> {
 	return Buffer.isBuffer(output) ? output : Buffer.from(output);
 }
 
+/** Valve 自定义的 LZMA 头:魔数 + 解压后大小 u32 + 压缩后大小 u32 + 5 字节属性,后面是数据 */
+export function isValveLzma(raw: Buffer): boolean {
+	return raw.length > 17 && raw.subarray(0, 4).toString('ascii') === 'LZMA';
+}
+
+/** 改写成标准 .lzma 头再解压 */
+export async function decompressValveLzma(raw: Buffer): Promise<Buffer> {
+	const uncompressedSize = Buffer.alloc(8);
+	uncompressedSize.writeUInt32LE(raw.readUInt32LE(4), 0);
+	return lzmaDecompress(Buffer.concat([raw.subarray(12, 17), uncompressedSize, raw.subarray(17)]));
+}
+
 /**
  * 解码 price_sheet。GC 回包有三种形态:
  *   - 首字节 0:未压缩的 BinaryKV;
- *   - "LZMA" 开头:Valve 自定义头(魔数 + 解压后大小 u32 + 压缩后大小 u32 + 5 字节属性 + 数据),
- *     需要改写成标准 .lzma 头再解压;
+ *   - "LZMA" 开头:Valve 自定义头,见 decompressValveLzma;
  *   - 其它:当作标准 .lzma / xz 直接解压。
  * 解压失败时退回按未压缩 BinaryKV 解析,都失败抛 statusCode=502 的错误。
  */
@@ -67,15 +78,9 @@ export async function decodePriceSheet(raw: Buffer): Promise<DecodedPriceSheet> 
 		return {parsed: parseKv(raw), source: 'raw-binarykv', sourceBuffer: raw};
 	}
 
-	if (raw.subarray(0, 4).toString('ascii') === 'LZMA' && raw.length > 17) {
+	if (isValveLzma(raw)) {
 		try {
-			const declaredSize = raw.readUInt32LE(4);
-			const properties = raw.subarray(12, 17);
-			const compressedData = raw.subarray(17);
-			const uncompressedSizeBuffer = Buffer.alloc(8);
-			uncompressedSizeBuffer.writeUInt32LE(declaredSize, 0);
-			uncompressedSizeBuffer.writeUInt32LE(0, 4);
-			const buffer = await lzmaDecompress(Buffer.concat([properties, uncompressedSizeBuffer, compressedData]));
+			const buffer = await decompressValveLzma(raw);
 			return {parsed: parseKv(buffer), source: 'valve-lzma-binarykv', sourceBuffer: buffer};
 		} catch (valveLzmaError) {
 			try {

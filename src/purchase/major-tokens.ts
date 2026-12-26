@@ -3,8 +3,9 @@
 // 依据 SteamDatabase/GameTracking-CS2:
 //   - 余额:SO 缓存里的 CSOAccountSeasonalOperation(season_value = 赛季编号,redeemable_balance = 代币余额);
 //   - 激活:游戏结账界面对代币物品调 UseTool,这里发 UseItemRequest(1025) + CMsgUseItem。不可逆:激活后代币不能退款;
-//   - 价格:VolatileShopSubscribe(9228),回包同号,payload 按 CMsgVolatileContainerPricesheet 解。
-// 后两条的消息内容是按公开定义推断的,没有真实回包样本;价格回包会原样存一份到 dumpDir,解不出来时照着它改。
+//   - 价格:VolatileShopSubscribe(9228),回包同号,payload 是 Valve LZMA 压缩的 CMsgVolatileContainerPricesheet
+//     (用真实回包核对过;回包会原样存一份到 dumpDir,格式变了照着它改)。
+// 激活的消息内容是按公开定义推断的,没有真实回包样本。
 
 import {writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -12,6 +13,7 @@ import {join} from 'node:path';
 import type {EventEmitter} from 'node:events';
 import {ensureGameSession, waitForGcConnection} from '../steam/gc-client.ts';
 import {CS2_APP_ID} from '../steam/games.ts';
+import {decompressValveLzma, isValveLzma} from '../steam/price-sheet.ts';
 import {findOnlineAttempt, isAttemptOnline} from '../steam/attempts.ts';
 import type {Attempt} from '../steam/session-manager.ts';
 import {CMsgVolatileShopSubscribe, extractSoObjects, extractWelcomeObjects, GcBaseMessages, GcProtos, MSG} from '../terminal/protocol.ts';
@@ -120,11 +122,12 @@ export function stickerIdFromFauxId(key: string): number {
 	return id >> 60n === 0xFn && Number(id & 0xFFFFn) === STICKER_DEF_INDEX ? Number((id >> 16n) & 0xFFFFFFFFn) : 0;
 }
 
-/** 价格取法和游戏商店界面一致:high 是原价,low 比它低就是打折价;两个都没有时用 cost。解不出印花返回空数组 */
-export function parseStickerPrices(payload: Uint8Array): Array<Omit<StickerPrice, 'name'>> {
+/** payload 是压缩的就先解压。价格取法和游戏商店界面一致:high 是原价,low 比它低就是打折价;两个都没有时用 cost。解不出印花返回空数组 */
+export async function parseStickerPrices(payload: Buffer): Promise<Array<Omit<StickerPrice, 'name'>>> {
 	let entries: Array<{key?: unknown; cost?: number; low?: number; high?: number}>;
 	try {
-		entries = CMsgVolatileContainerPricesheet.decode(payload).entries || [];
+		const sheet = isValveLzma(payload) ? await decompressValveLzma(payload) : payload;
+		entries = CMsgVolatileContainerPricesheet.decode(sheet).entries || [];
 	} catch {
 		return [];
 	}
@@ -335,7 +338,7 @@ export function createMajorTokens(options: MajorTokensOptions) {
 				continue;
 			}
 			dump(container, payload);
-			const parsed = parseStickerPrices(payload);
+			const parsed = await parseStickerPrices(payload);
 			if (!parsed.length) {
 				unreadable.push(container);
 			}
