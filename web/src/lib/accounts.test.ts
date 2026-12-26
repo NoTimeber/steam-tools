@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
 	ALL_ACCOUNTS, NO_GROUP, accountsCsv, activeFilterCount, collapseAttemptStatus, emptyFilters, formatBalance, lastErrorMessage, matchNameList,
-	matchesFilters, matchesGroupFilter, matchesSearch, moveGroupId, padSeq, parseAccountText, parseNameList, resolveSeqRange, sortAccounts,
+	matchesFilters, matchesGroupFilter, matchesSearch, moveGroupId, padSeq, parseAccountCsv, parseAccountText, parseNameList, resolveSeqRange, sortAccounts,
 	walletTotals, formatDateTime, fromNow, groupLogsByDay, logLevel
 } from './accounts.ts';
 import type {FilterableAccount} from './accounts.ts';
@@ -127,6 +127,27 @@ test('导入文本:账号----密码,跳过空行和 # 注释;格式错的行号�
 	]);
 	assert.throws(() => parseAccountText('a----p\nbad\n----x\nc----'), /第 2, 3, 4 行格式错误/);
 	assert.throws(() => parseAccountText('  \n# only comment'), /请输入/);
+});
+
+// 编造的 20 字节密钥
+const FAKE_SECRET = Buffer.from('fake-shared-secret-1').toString('base64');
+
+test('导入 CSV:BOM、CRLF、末尾空行、引号、列序;没有 sharedSecret 也行', () => {
+	assert.deepEqual(parseAccountCsv(`\uFEFFusername,password,sharedSecret\r\nuser1,pw1,${FAKE_SECRET}\r\nuser2,"p,""2",\r\n\r\n`), [
+		{accountName: 'user1', password: 'pw1', sharedSecret: FAKE_SECRET},
+		{accountName: 'user2', password: 'p,"2', sharedSecret: ''}
+	]);
+	assert.deepEqual(parseAccountCsv('Shared_Secret,note,PASSWORD,Username\n,x, pw , user1 '), [{accountName: 'user1', password: ' pw ', sharedSecret: ''}]);
+	assert.deepEqual(parseAccountCsv('username,password\nuser1,pw1'), [{accountName: 'user1', password: 'pw1', sharedSecret: ''}]);
+});
+
+test('导入 CSV:有问题的行一起报行号,不带密码和密钥', () => {
+	const bad = 'username,password,sharedSecret\nuser1,pw-1,\n\n,pw-2,\nuser3,,\nUSER1,pw-4,\nuser5,pw-5,not-a-secret';
+	assert.throws(() => parseAccountCsv(bad), {message: '第 4 行缺少账号;第 5 行缺少密码;第 6 行和第 2 行的账号重复;第 7 行的 sharedSecret 格式不对'});
+	assert.throws(() => parseAccountCsv(`user1,pw1,${FAKE_SECRET}`), /表头/);
+	assert.throws(() => parseAccountCsv(''), /表头/);
+	assert.throws(() => parseAccountCsv('username,password,sharedSecret\n'), /没有账号/);
+	assert.throws(() => parseAccountCsv('username,password\nuser1,"pw1\nuser2,pw2'), /第 2 行的双引号没有配对/);
 });
 
 test('余额:没钱包或没余额显示 -,有币种带符号', () => {

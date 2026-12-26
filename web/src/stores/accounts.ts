@@ -8,7 +8,7 @@ import type {
 	AccountDetail, AccountGroup, AccountGroupState, AccountProfile, ConfirmationList, ConfirmationRespondResult, GameId, PublicAttempt, PublicHistory, StoredAccount
 } from '../api/types.ts';
 import {ALL_ACCOUNTS, NO_GROUP, collapseAttemptStatus, emptyFilters, lastErrorMessage, matchesFilters, matchesSearch, parseAccountText, sortAccounts} from '../lib/accounts.ts';
-import type {AccountFilters, LoginStatus, SortKey, SortOrder} from '../lib/accounts.ts';
+import type {AccountFilters, CsvAccount, LoginStatus, SortKey, SortOrder} from '../lib/accounts.ts';
 import {addLog} from './logs.ts';
 
 export interface AccountRow {
@@ -351,6 +351,15 @@ export async function importAccountText(text: string): Promise<void> {
 	applyList(result.accounts);
 	addLog('success', `导入账户完成: 新增 ${result.added}, 更新 ${result.updated}`);
 	refreshMeta();
+}
+
+/** CSV 里解析好的账号并进名单;失败直接抛给界面显示 */
+export async function importCsvAccounts(rows: readonly CsvAccount[]): Promise<{added: number; updated: number}> {
+	const result = await api.post<UpsertResult>('/api/accounts/upsert', {accounts: rows.map(row => ({...row, source: 'csv'}))});
+	applyList(result.accounts);
+	addLog('success', `导入 CSV 完成: 新增 ${result.added}, 更新 ${result.updated}`);
+	refreshMeta();
+	return {added: result.added, updated: result.updated};
 }
 
 /** maFile 导入:整份(含 identity_secret)存服务端,账号并进名单 */

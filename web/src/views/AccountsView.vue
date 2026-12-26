@@ -6,10 +6,11 @@ import {computed, reactive, ref, watch} from 'vue';
 import {NAlert, NButton, NCard, NInput, NModal, NSpace, NTab, NTabs, NTooltip, useDialog, useMessage} from 'naive-ui';
 import {errorText} from '../api/http.ts';
 import AppIcon from '../components/AppIcon.vue';
-import {accountsCsv} from '../lib/accounts.ts';
+import {accountsCsv, parseAccountCsv} from '../lib/accounts.ts';
+import type {CsvAccount} from '../lib/accounts.ts';
 import {downloadCsv} from '../lib/csv.ts';
 import {
-	accounts, createGroup, deleteGroup, groupName, importAccountText, importMaFiles, loginAccount, logoutAccount, submitGuardCode, visibleRows
+	accounts, createGroup, deleteGroup, groupName, importAccountText, importCsvAccounts, importMaFiles, loginAccount, logoutAccount, submitGuardCode, visibleRows
 } from '../stores/accounts.ts';
 import type {AccountRow} from '../stores/accounts.ts';
 import {refreshAuthCodes} from '../stores/authcodes.ts';
@@ -168,6 +169,61 @@ async function onMaFiles(event: Event): Promise<void> {
 	}
 }
 
+/** CSV 导入:选好文件先解析,显示有几个账号(不显示密码),确认了才写进名单 */
+const csvInput = ref<HTMLInputElement | null>(null);
+const csvModal = reactive({open: false, fileName: '', rows: [] as CsvAccount[], existing: 0, saving: false, error: ''});
+const csvSummary = computed(() => ({
+	total: csvModal.rows.length,
+	added: csvModal.rows.length - csvModal.existing,
+	existing: csvModal.existing,
+	withSecret: csvModal.rows.filter(row => row.sharedSecret).length
+}));
+
+/** 文件里有几个账号已经在名单里;选文件时数好,免得导入后窗口关掉前数字跳变 */
+function countExisting(rows: readonly CsvAccount[]): number {
+	const known = new Set(accounts.rows.map(row => row.accountName.toLowerCase()));
+	return rows.filter(row => known.has(row.accountName.toLowerCase())).length;
+}
+
+async function onCsvFile(event: Event): Promise<void> {
+	const input = event.target as HTMLInputElement;
+	const file = input.files?.[0];
+	if (!file) {
+		return;
+	}
+	Object.assign(csvModal, {fileName: file.name, rows: [], saving: false, error: ''});
+	try {
+		csvModal.rows = parseAccountCsv(await file.text());
+		csvModal.existing = countExisting(csvModal.rows);
+	} catch (err) {
+		csvModal.error = errorText(err);
+	}
+	// 读完再清空,同一个文件改好后可以再选
+	input.value = '';
+	csvModal.open = true;
+}
+
+async function submitCsv(): Promise<void> {
+	csvModal.saving = true;
+	csvModal.error = '';
+	try {
+		const result = await importCsvAccounts(csvModal.rows);
+		csvModal.open = false;
+		message.success(`导入完成:新增 ${result.added} 个,更新 ${result.updated} 个`);
+		// 新导入的令牌马上显示验证码
+		refreshAuthCodes();
+	} catch (err) {
+		csvModal.error = errorText(err);
+	} finally {
+		csvModal.saving = false;
+	}
+}
+
+/** 关掉后不在页面里留着密码 */
+function clearCsv(): void {
+	csvModal.rows = [];
+}
+
 /** 导出表格里现在显示的账户(按当前筛选和排序) */
 function exportCsv(): void {
 	const rows = visibleRows.value;
@@ -242,6 +298,7 @@ async function submitGuard(): Promise<void> {
 				<template v-else>
 					<NButton @click="exportCsv"><template #icon><AppIcon name="download" :size="16" /></template>导出 CSV</NButton>
 					<NButton @click="fileInput?.click()"><template #icon><AppIcon name="key" :size="16" /></template>导入 maFile</NButton>
+					<NButton @click="csvInput?.click()"><template #icon><AppIcon name="upload" :size="16" /></template>导入 CSV</NButton>
 					<NButton type="primary" @click="importModal.open = true"><template #icon><AppIcon name="upload" :size="16" /></template>导入账户</NButton>
 				</template>
 			</NSpace>
@@ -253,6 +310,7 @@ async function submitGuard(): Promise<void> {
 		</NTabs>
 
 		<input ref="fileInput" type="file" accept=".maFile,.json,application/json" multiple hidden @change="onMaFiles">
+		<input ref="csvInput" type="file" accept=".csv,text/csv" hidden @change="onCsvFile">
 
 		<NAlert v-if="accounts.guard" type="warning" :bordered="false"
 			:title="`${accounts.guard.accountName}:需要${accounts.guard.type === 'email' ? '邮箱' : '移动令牌'} Steam Guard`">
@@ -280,6 +338,25 @@ async function submitGuard(): Promise<void> {
 					<NSpace justify="end">
 						<NButton :disabled="importModal.saving" @click="importModal.open = false">取消</NButton>
 						<NButton type="primary" :loading="importModal.saving" @click="submitImport">导入</NButton>
+					</NSpace>
+				</template>
+			</NCard>
+		</NModal>
+
+		<NModal v-model:show="csvModal.open" :mask-closable="!csvModal.saving" @after-leave="clearCsv">
+			<NCard title="导入 CSV" style="width: 520px; max-width: calc(100vw - 32px)" :bordered="false" role="dialog" aria-modal="true">
+				<p class="muted modal-hint">第一行是表头 username,password,sharedSecret,之后一行一个账号;sharedSecret 可以留空。</p>
+				<template v-if="csvModal.rows.length">
+					<p class="modal-hint">{{ csvModal.fileName }}:共 {{ csvSummary.total }} 个账号,新增 {{ csvSummary.added }} 个,已有 {{ csvSummary.existing }} 个;{{ csvSummary.withSecret }} 个带 sharedSecret。</p>
+					<p v-if="csvSummary.existing" class="modal-hint">已有的账号会更新密码和 sharedSecret(文件里留空的不动),其它账号不受影响。</p>
+				</template>
+				<p v-else-if="csvModal.error" class="modal-hint">{{ csvModal.fileName }} 没有导入,改好后重新选择:</p>
+				<NAlert v-if="csvModal.error" type="error" :bordered="false" class="modal-error">{{ csvModal.error }}</NAlert>
+				<template #footer>
+					<NSpace justify="end">
+						<NButton :disabled="csvModal.saving" @click="csvModal.open = false">取消</NButton>
+						<NButton v-if="csvModal.rows.length" type="primary" :loading="csvModal.saving" @click="submitCsv">导入</NButton>
+						<NButton v-else type="primary" @click="csvInput?.click()">重新选择</NButton>
 					</NSpace>
 				</template>
 			</NCard>
