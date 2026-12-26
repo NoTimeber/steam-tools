@@ -3520,10 +3520,16 @@ dependencies = [
 name = "steam-tools"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "cpui",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
  "steam",
+ "store",
  "tokio",
+ "tokio-util",
  "windows-sys 0.61.2",
  "winresource",
 ]

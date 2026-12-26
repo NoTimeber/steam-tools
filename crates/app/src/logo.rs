@@ -79,7 +79,7 @@ pub fn rasterize(size: u32) -> Vec<u8> {
                     hits += 1;
                 }
             }
-            out.extend(sum.map(|total| if hits == 0 { 0 } else { (total / hits) as u8 }));
+            out.extend(sum.map(|total| total.checked_div(hits).unwrap_or(0) as u8));
             out.push((hits * 255 / (SAMPLES * SAMPLES)) as u8);
         }
     }

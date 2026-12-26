@@ -44,8 +44,8 @@ pub fn auth_code(shared_secret: &str, time: i64) -> Option<String> {
     let key = decode_secret(shared_secret)?;
     let digest = hmac(&key, &((time / PERIOD) as u64).to_be_bytes());
     let start = usize::from(digest[19] & 0x0f);
-    let mut value = u32::from_be_bytes([digest[start], digest[start + 1], digest[start + 2], digest[start + 3]])
-        & 0x7fff_ffff;
+    let mut value =
+        u32::from_be_bytes([digest[start], digest[start + 1], digest[start + 2], digest[start + 3]]) & 0x7fff_ffff;
     let mut code = String::with_capacity(5);
     for _ in 0..5 {
         code.push(char::from(ALPHABET[value as usize % ALPHABET.len()]));
@@ -76,7 +76,8 @@ mod tests {
 
     #[test]
     fn codes_match_steam_totp() {
-        for (time, code) in [(1600000000, "BB9VP"), (1700000029, "5TYKT"), (1700000030, "5TYKT"), (1790000000, "38T2P")] {
+        for (time, code) in [(1600000000, "BB9VP"), (1700000029, "5TYKT"), (1700000030, "5TYKT"), (1790000000, "38T2P")]
+        {
             assert_eq!(auth_code(SECRET, time).unwrap(), code);
             assert_eq!(auth_code("66616b6520736861726564207365637265742031", time).unwrap(), code);
         }

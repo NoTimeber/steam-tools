@@ -2,11 +2,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod core;
 mod log;
 mod logo;
 mod memory;
-mod page;
-mod tasks;
+mod money;
+mod pages;
 mod theme;
 
 use cpui::{Bitmap, Options};
@@ -18,5 +19,7 @@ fn main() -> Result<(), cpui::Error> {
         Some(icon) => options.icon(icon),
         None => options,
     };
-    cpui::run(options, app::ToolApp::new())
+    let mut app = app::ToolApp::new(store::Store::open(&core::home()));
+    app.restore();
+    cpui::run(options, app)
 }

@@ -9,9 +9,7 @@ use steam_vent::auth::{
     AuthConfirmationHandler, ConfirmationAction, ConfirmationMethod, NullGuardDataStore,
     UserProvidedAuthConfirmationHandler,
 };
-use steam_vent::{
-    Connection, ConnectionError, ConnectionTrait, EResult, LoginError, NetworkError, ReadonlyConnection,
-};
+use steam_vent::{Connection, ConnectionError, ConnectionTrait, EResult, LoginError, NetworkError, ReadonlyConnection};
 use steam_vent_proto::steammessages_auth_steamclient::{
     CAuthentication_AccessToken_GenerateForApp_Request, ETokenRenewalType,
 };
@@ -128,8 +126,15 @@ impl AuthConfirmationHandler for NoCode {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    Profile { persona: String, country: String },
-    Wallet { has_wallet: bool, balance: f64, currency: i64 },
+    Profile {
+        persona: String,
+        country: String,
+    },
+    Wallet {
+        has_wallet: bool,
+        balance: f64,
+        currency: i64,
+    },
     /// 被 Steam 登出
     LoggedOff(Failure),
     /// 连接断了
@@ -202,10 +207,10 @@ impl Online {
     }
 
     /// 换网页 cookie;快过期的登录令牌 Steam 会顺便换新。
-    pub async fn web_login(&self) -> Result<WebLogin, Failure> {
+    pub async fn web_login(&mut self, refresh_token: &str) -> Result<WebLogin, Failure> {
         let steam_id = self.connection.steam_id().steam64();
         let mut request = CAuthentication_AccessToken_GenerateForApp_Request::new();
-        request.set_refresh_token(self.refresh_token());
+        request.set_refresh_token(refresh_token.to_owned());
         request.set_steamid(steam_id);
         request.set_renewal_type(ETokenRenewalType::k_ETokenRenewalType_Allow);
         let mut reply = self

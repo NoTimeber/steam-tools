@@ -430,10 +430,8 @@ impl Config {
         }
         let mut picks = Vec::new();
         for key in keys {
-            let id = proxy_ids
-                .iter()
-                .min_by_key(|id| load[id.as_str()])
-                .ok_or_else(|| Error::invalid("选至少一个代理"))?;
+            let id =
+                proxy_ids.iter().min_by_key(|id| load[id.as_str()]).ok_or_else(|| Error::invalid("选至少一个代理"))?;
             *load.get_mut(id.as_str()).expect("上面建的表") += 1;
             picks.push((key, Binding::Bind { proxy_ids: vec![id.clone()], group_ids: Vec::new() }));
         }
@@ -541,21 +539,23 @@ mod tests {
 
     #[test]
     fn import_accepts_every_common_format() {
-        let config = with(
-            "1.1.1.1:80\n1.1.1.2:81:u:p:w\nhttps://u:p@a.com:82/\nb.com:83@u:p\n# 注释\n\nuser:8080@c.com:84",
-        );
+        let config =
+            with("1.1.1.1:80\n1.1.1.2:81:u:p:w\nhttps://u:p@a.com:82/\nb.com:83@u:p\n# 注释\n\nuser:8080@c.com:84");
         let list: Vec<_> = config
             .proxies
             .iter()
             .map(|p| (p.protocol.name(), p.address(), p.username.as_str(), p.password.as_str()))
             .collect();
-        assert_eq!(list, [
-            ("http", "1.1.1.1:80".into(), "", ""),
-            ("http", "1.1.1.2:81".into(), "u", "p:w"),
-            ("https", "a.com:82".into(), "u", "p"),
-            ("http", "b.com:83".into(), "u", "p"),
-            ("http", "c.com:84".into(), "user", "8080"),
-        ]);
+        assert_eq!(
+            list,
+            [
+                ("http", "1.1.1.1:80".into(), "", ""),
+                ("http", "1.1.1.2:81".into(), "u", "p:w"),
+                ("https", "a.com:82".into(), "u", "p"),
+                ("http", "b.com:83".into(), "u", "p"),
+                ("http", "c.com:84".into(), "user", "8080"),
+            ]
+        );
         let mut config = config;
         let again = config.import("1.1.1.1:80\nsocks5://a.com:1\nsecret\n1.1.1.1:99999", &Proxy::default()).unwrap();
         assert_eq!((again.added, again.duplicates), (0, 1));

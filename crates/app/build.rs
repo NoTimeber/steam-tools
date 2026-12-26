@@ -34,7 +34,7 @@ fn ico() -> Vec<u8> {
         }
         let rgba = logo::rasterize(size);
         for row in rgba.chunks_exact(size as usize * 4).rev() {
-            for pixel in row.chunks_exact(4) {
+            for pixel in row.as_chunks::<4>().0 {
                 dib.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
             }
         }

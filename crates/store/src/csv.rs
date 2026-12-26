@@ -152,7 +152,9 @@ mod tests {
 
     #[test]
     fn reads_reordered_quoted_columns() {
-        let text = format!("\u{feff}Password,note,Shared_Secret,USERNAME\r\n\"a,\"\"b \",x,{SECRET},alice\r\n\r\npw,,,bob\r\n");
+        let text = format!(
+            "\u{feff}Password,note,Shared_Secret,USERNAME\r\n\"a,\"\"b \",x,{SECRET},alice\r\n\r\npw,,,bob\r\n"
+        );
         let list = parse_accounts_csv(&text).unwrap();
         assert_eq!((list[0].name.as_str(), list[0].password.as_str()), ("alice", "a,\"b "));
         assert_eq!(list[0].shared_secret, SECRET);

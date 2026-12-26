@@ -190,7 +190,13 @@ impl Store {
         Ok(())
     }
 
-    pub fn update_wallet(&self, name: &str, has_wallet: bool, balance: Option<f64>, currency: Option<i64>) -> Result<()> {
+    pub fn update_wallet(
+        &self,
+        name: &str,
+        has_wallet: bool,
+        balance: Option<f64>,
+        currency: Option<i64>,
+    ) -> Result<()> {
         self.db.execute(
             "UPDATE accounts SET has_wallet = ?, balance = ?, currency = ?, updated_at = ? WHERE account_key = ?",
             params![has_wallet, balance, currency, now_iso(), account_key(name)],
@@ -234,9 +240,11 @@ mod tests {
         assert_eq!(accounts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Alice", "bob", "carol"]);
         let alice = &accounts[0];
         assert_eq!((alice.password.as_str(), alice.shared_secret.as_str()), ("new", "s"));
-        assert_eq!((alice.steam_id.as_str(), alice.balance, alice.currency), ("76561198000000001", Some(12.5), Some(23)));
-        let raw: String =
-            store.db.query_row("SELECT password FROM accounts LIMIT 1", [], |row| row.get(0)).unwrap();
+        assert_eq!(
+            (alice.steam_id.as_str(), alice.balance, alice.currency),
+            ("76561198000000001", Some(12.5), Some(23))
+        );
+        let raw: String = store.db.query_row("SELECT password FROM accounts LIMIT 1", [], |row| row.get(0)).unwrap();
         assert!(raw.starts_with("v1."), "密码要加密存");
         store.remove_accounts(&["alice".into()]).unwrap();
         assert_eq!(store.accounts().unwrap().len(), 2);

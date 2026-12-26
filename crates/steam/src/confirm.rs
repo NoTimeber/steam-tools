@@ -221,10 +221,7 @@ impl Confirmer {
             .finish();
         let url = format!("{}/mobileconf/{path}", self.base);
         let request = if path == "multiajaxop" {
-            self.client
-                .post(url)
-                .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-                .body(query)
+            self.client.post(url).header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8").body(query)
         } else {
             self.client.get(format!("{url}?{query}"))
         };
@@ -246,8 +243,7 @@ impl Confirmer {
             return Err(ConfirmError::Http(format!("HTTP {status}")));
         }
         let body = reply.text().await.map_err(|error| ConfirmError::Http(web::explain(&error)))?;
-        let json: Value =
-            serde_json::from_str(&body).map_err(|_| ConfirmError::Http("返回的不是 JSON".to_owned()))?;
+        let json: Value = serde_json::from_str(&body).map_err(|_| ConfirmError::Http("返回的不是 JSON".to_owned()))?;
         if json["needauth"].as_bool() == Some(true) {
             return Err(ConfirmError::NeedLogin);
         }
@@ -255,7 +251,11 @@ impl Confirmer {
             // message 往往只是通用标题,原因在 detail
             let words = [text(&json["message"]), text(&json["detail"])].join(" ");
             let words = words.trim();
-            return Err(ConfirmError::Refused(if words.is_empty() { "没说原因".to_owned() } else { words.to_owned() }));
+            return Err(ConfirmError::Refused(if words.is_empty() {
+                "没说原因".to_owned()
+            } else {
+                words.to_owned()
+            }));
         }
         Ok(json)
     }
@@ -289,10 +289,8 @@ mod tests {
                     }
                 }
                 seen.push(String::from_utf8_lossy(&buffer[..length]).into_owned());
-                let reply = format!(
-                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
+                let reply =
+                    format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 socket.write_all(reply.as_bytes()).await.unwrap();
             }
             seen

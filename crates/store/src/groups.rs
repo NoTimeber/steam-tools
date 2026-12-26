@@ -76,10 +76,8 @@ impl Store {
 
     pub fn rename_group(&self, id: &str, name: &str) -> Result<()> {
         let name = self.free_name(name, id)?;
-        self.db.execute(
-            "UPDATE account_groups SET name = ?, updated_at = ? WHERE id = ?",
-            params![name, now_iso(), id],
-        )?;
+        self.db
+            .execute("UPDATE account_groups SET name = ?, updated_at = ? WHERE id = ?", params![name, now_iso(), id])?;
         Ok(())
     }
 

@@ -1,14 +1,17 @@
 //! 界面骨架:左侧导航、右侧页面、右下角的运行日志。
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use cpui::{App, Appearance, Color, Corners, IconName, Rect, Ui};
+use store::Store;
 
+use crate::core::{Core, Event, Snapshot, Status};
 use crate::log::{Level, Log};
 use crate::logo::{self, Ink};
 use crate::memory;
-use crate::page::{self, PAGES, Page};
-use crate::tasks::{Event, Tasks};
+use crate::pages::list::{self, PAGES, Page};
+use crate::pages::{Cx, accounts::AccountsPage, proxies::ProxiesPage};
 
 const APPEARANCES: [(Appearance, &str); 3] =
     [(Appearance::System, "跟随系统"), (Appearance::Light, "浅色"), (Appearance::Dark, "深色")];
@@ -19,21 +22,57 @@ pub struct ToolApp {
     page: Page,
     appearance: Appearance,
     log: Log,
-    tasks: Tasks,
+    core: Core,
+    data: Snapshot,
+    statuses: HashMap<String, Status>,
+    accounts: AccountsPage,
+    proxies: ProxiesPage,
     probing: bool,
+    /// 数据打不开的原因;有的话账号和代理都不能用
+    broken: Option<String>,
+    /// 测试时下一帧要打开的窗口
+    #[cfg(test)]
+    open_first: Option<&'static str>,
 }
 
 impl ToolApp {
-    pub fn new() -> Self {
+    /// `store` 打不开时带着原因启动,界面上说明,不动原来的文件。
+    pub fn new(store: store::Result<Store>) -> Self {
+        let (store, mut broken) = match store {
+            Ok(store) => (store, None),
+            Err(error) => (Store::in_memory().expect("内存数据库"), Some(error.to_string())),
+        };
+        let core = Core::new(store);
+        let data = core.snapshot().unwrap_or_else(|error| {
+            broken = Some(error.to_string());
+            Snapshot::default()
+        });
         let mut app = Self {
             page: Page::Accounts,
             appearance: Appearance::System,
             log: Log::default(),
-            tasks: Tasks::new(),
+            core,
+            data,
+            statuses: HashMap::new(),
+            accounts: AccountsPage::default(),
+            proxies: ProxiesPage::default(),
             probing: false,
+            broken,
+            #[cfg(test)]
+            open_first: None,
         };
         app.write(Level::Info, format!("Steam 工具台 v{} 已启动", env!("CARGO_PKG_VERSION")));
+        if let Some(error) = &app.broken {
+            app.log.push(Level::Error, format!("数据打不开：{error}"));
+        }
         app
+    }
+
+    /// 把上次在线的账号登回来。
+    pub fn restore(&mut self) {
+        if self.broken.is_none() {
+            self.core.restore();
+        }
     }
 
     fn write(&mut self, level: Level, text: impl Into<String>) {
@@ -58,6 +97,26 @@ impl ToolApp {
                     Err(error) => self.write(Level::Error, error),
                 }
             }
+            Event::Log(level, text) => self.write(level, text),
+            Event::Status(key, status) => {
+                self.statuses.insert(key, status);
+            }
+            Event::Changed => self.reload(),
+            Event::Checked(id) => {
+                self.proxies.checked(&id);
+                self.reload();
+            }
+            event @ (Event::Confirmations(..) | Event::Responded(..)) => {
+                let Self { core, data, statuses, log, accounts, .. } = self;
+                accounts.handle(event, &mut Cx { core, data, statuses, log });
+            }
+        }
+    }
+
+    fn reload(&mut self) {
+        match self.core.snapshot() {
+            Ok(data) => self.data = data,
+            Err(error) => self.write(Level::Error, format!("读数据失败：{error}")),
         }
     }
 
@@ -83,7 +142,23 @@ impl ToolApp {
     }
 
     fn content(&mut self, ui: &mut Ui<'_>) {
-        let entry = page::find(self.page);
+        let entry = list::find(self.page);
+        if matches!(self.page, Page::Accounts | Page::Proxies) {
+            if let Some(error) = &self.broken {
+                ui.column().fill().p(24).gap(16).children(|ui| {
+                    ui.title(entry.label);
+                    ui.alert(error).title("数据打不开，原来的文件没有动过").danger();
+                });
+                return;
+            }
+            let Self { core, data, statuses, log, accounts, proxies, page, .. } = self;
+            let mut cx = Cx { core, data, statuses, log };
+            match page {
+                Page::Accounts => accounts.show(ui, &mut cx),
+                _ => proxies.show(ui, &mut cx),
+            }
+            return;
+        }
         ui.scroll().fill().p(24).gap(16).children(|ui| {
             ui.title(entry.label);
             match self.page {
@@ -120,14 +195,9 @@ impl ToolApp {
             ui.text("用匿名身份连一次 Steam，不登录任何账号。结果写在右下角的运行日志里。").muted();
             let button = ui.button("检测连接").icon(IconName::Globe).primary().loading(self.probing);
             if button.clicked() && !self.probing {
-                let waker = ui.waker();
-                match self.tasks.probe(waker) {
-                    Ok(()) => {
-                        self.probing = true;
-                        self.write(Level::Info, "正在连接 Steam…");
-                    }
-                    Err(error) => self.write(Level::Error, error),
-                }
+                self.core.probe();
+                self.probing = true;
+                self.write(Level::Info, "正在连接 Steam…");
             }
         });
     }
@@ -148,7 +218,12 @@ fn brand(ui: &mut Ui<'_>, size: f32) {
 
 impl App for ToolApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        for event in self.tasks.drain() {
+        #[cfg(test)]
+        if let Some(dialog) = self.open_first.take() {
+            ui.open_dialog(dialog);
+        }
+        self.core.set_waker(|| ui.waker());
+        for event in self.core.drain() {
             self.handle(event);
         }
         ui.row().fill().children(|ui| {
@@ -165,24 +240,65 @@ mod tests {
     use std::path::Path;
 
     use cpui::{Context, Offscreen, Theme};
+    use store::proxies::{Binding, Check, CheckStatus, Proxy};
 
     use super::*;
     use crate::theme;
 
     const SIZE: (f32, f32) = (1180.0, 760.0);
 
-    /// 画两帧(第二帧布局才稳定),返回像素。设了 STEAM_TOOLS_SHOTS 就把画面存成 BMP。
-    fn render(app: &mut ToolApp, theme: Theme, name: &str) -> Vec<u32> {
-        let mut target = Offscreen::new(SIZE.0, SIZE.1, 1.0).unwrap();
-        let mut context = Context::new(theme);
-        for _ in 0..3 {
-            context.frame(&mut target, app);
+    /// 一个不显示的窗口,可以点和打字。
+    struct Window {
+        target: Offscreen,
+        context: Context,
+        app: ToolApp,
+    }
+
+    impl Window {
+        fn new(app: ToolApp, mut theme: Theme) -> Self {
+            // 不要动画,画出来就是最后的样子
+            theme.motion = 0.0;
+            let target = Offscreen::new(SIZE.0, SIZE.1, 1.0).unwrap();
+            let mut window = Self { target, context: Context::new(theme), app };
+            window.settle();
+            window
         }
-        let shot = target.snapshot();
-        if let Some(dir) = std::env::var_os("STEAM_TOOLS_SHOTS") {
-            save_bmp(&Path::new(&dir).join(format!("{name}.bmp")), shot.width, shot.height, &shot.pixels);
+
+        /// 多画几帧,布局才稳定。
+        fn settle(&mut self) {
+            for _ in 0..4 {
+                self.context.frame(&mut self.target, &mut self.app);
+            }
         }
-        shot.pixels.to_vec()
+
+        fn open(&mut self, dialog: &'static str) {
+            self.app.open_first = Some(dialog);
+            self.settle();
+        }
+
+        fn click(&mut self, x: f32, y: f32) {
+            self.context.input.pointer = Some((x, y));
+            self.context.frame(&mut self.target, &mut self.app);
+            (self.context.input.pressed, self.context.input.down) = (true, true);
+            self.context.frame(&mut self.target, &mut self.app);
+            (self.context.input.released, self.context.input.down) = (true, false);
+            self.context.frame(&mut self.target, &mut self.app);
+            self.settle();
+        }
+
+        fn type_text(&mut self, text: &str) {
+            self.context.input.text = text.to_owned();
+            self.settle();
+        }
+
+        /// 设了 STEAM_TOOLS_SHOTS 就把画面存成 BMP。
+        fn shot(&self, name: &str) -> Vec<u32> {
+            let shot = self.target.snapshot();
+            if let Some(dir) = std::env::var_os("STEAM_TOOLS_SHOTS") {
+                save_bmp(&Path::new(&dir).join(format!("{name}.bmp")), shot.width, shot.height, &shot.pixels);
+            }
+            shot.pixels.to_vec()
+        }
     }
 
     fn save_bmp(path: &Path, width: u32, height: u32, pixels: &[u32]) {
@@ -197,36 +313,180 @@ mod tests {
 
     #[test]
     fn every_page_renders_differently() {
-        let mut app = ToolApp::new();
-        let (light, _) = theme::themes();
+        let mut window = Window::new(ToolApp::new(Store::in_memory()), theme::themes().0);
         let mut seen = Vec::new();
         for entry in &PAGES {
-            app.page = entry.page;
-            let pixels = render(&mut app, light, &format!("{:?}", entry.page));
+            window.app.page = entry.page;
+            window.settle();
+            let pixels = window.shot(&format!("{:?}", entry.page));
             assert!(!seen.contains(&pixels), "{} 和前面的页面画面一样", entry.label);
             seen.push(pixels);
         }
     }
 
+    /// 编的账号和代理。
+    fn sample() -> ToolApp {
+        let store = Store::in_memory().unwrap();
+        let secret = "ZmFrZSBzaGFyZWQgc2VjcmV0IDE=";
+        let accounts: Vec<store::NewAccount> = (1..=14)
+            .map(|i| store::NewAccount {
+                name: format!("demo_user{i:02}"),
+                password: "fake".into(),
+                shared_secret: if i % 4 == 0 { String::new() } else { secret.into() },
+            })
+            .collect();
+        store.import_accounts(&accounts, "test").unwrap();
+        let mafile =
+            serde_json::json!({"account_name": "demo_user01", "shared_secret": secret, "identity_secret": secret});
+        store.import_mafile("demo_user01", &mafile).unwrap();
+        store.update_wallet("demo_user01", true, Some(12.5), Some(1)).unwrap();
+        store.update_wallet("demo_user02", true, Some(1888.0), Some(23)).unwrap();
+        let group = store.create_group("主号").unwrap();
+        store.assign_group(&["demo_user01".into(), "demo_user02".into()], &group.id).unwrap();
+        let mut config = store.proxies().unwrap();
+        config.save_group("", "美国", "blue").unwrap();
+        let (us, now) = (config.groups[0].id.clone(), chrono::Utc::now().timestamp_millis());
+        for i in 1..=3 {
+            let proxy = Proxy {
+                host: format!("p{i}.proxy.example.com"),
+                port: 8080,
+                group_ids: if i == 1 { vec![us.clone()] } else { Vec::new() },
+                ..Proxy::default()
+            };
+            config.save_proxy(proxy).unwrap();
+        }
+        let check = |status, error: &str| Check {
+            status,
+            latency_ms: 183,
+            ip: if error.is_empty() { "203.0.113.7".into() } else { String::new() },
+            country: "US".into(),
+            ips: vec![],
+            samples: 1,
+            error: error.into(),
+            checked_at: now,
+        };
+        config.proxies[0].check = Some(check(CheckStatus::Healthy, ""));
+        config.proxies[1].check = Some(check(CheckStatus::Unreachable, "超时"));
+        let id = config.proxies[2].id.clone();
+        config.bind(&["demo_user03".into()], Some(&Binding::Bind { proxy_ids: vec![id], group_ids: vec![] }));
+        store.set_proxies(&config).unwrap();
+        let mut app = ToolApp::new(Ok(store));
+        for (key, status) in [
+            ("demo_user01", Status::Online),
+            ("demo_user02", Status::Connecting),
+            ("demo_user03", Status::NeedCode),
+            ("demo_user04", Status::Failed("账号或密码不对".into())),
+            ("demo_user05", Status::Reconnecting),
+        ] {
+            app.handle(Event::Status(key.into(), status));
+        }
+        app
+    }
+
     #[test]
-    fn errors_show_in_dark_theme() {
-        let mut app = ToolApp::new();
+    fn accounts_and_proxies_show_data() {
+        let mut window = Window::new(sample(), theme::themes().0);
+        let accounts = window.shot("accounts-data");
+        window.app.page = Page::Proxies;
+        window.settle();
+        assert!(accounts != window.shot("proxies-data"));
+    }
+
+    #[test]
+    fn unreadable_data_is_explained() {
+        let light = theme::themes().0;
+        let empty = Window::new(ToolApp::new(Store::in_memory()), light).shot("accounts-empty");
+        let broken = ToolApp::new(Err(store::Error::Missing("C:/x/secrets/master.key".into())));
+        assert!(empty != Window::new(broken, light).shot("accounts-broken"));
+    }
+
+    #[test]
+    fn every_dialog_opens() {
+        const DIALOGS: [(Page, &str); 10] = [
+            (Page::Accounts, "import"),
+            (Page::Accounts, "copy-old"),
+            (Page::Accounts, "groups"),
+            (Page::Accounts, "code"),
+            (Page::Accounts, "confirmations"),
+            (Page::Accounts, "account-proxy"),
+            (Page::Accounts, "remove-accounts"),
+            (Page::Proxies, "proxy"),
+            (Page::Proxies, "proxy-import"),
+            (Page::Proxies, "proxy-groups"),
+        ];
+        for (page, dialog) in DIALOGS {
+            let mut window = Window::new(sample(), theme::themes().0);
+            window.app.page = page;
+            window.settle();
+            let corner = |pixels: &[u32]| pixels[5];
+            let closed = corner(&window.shot("closed"));
+            window.open(dialog);
+            // 弹窗打开时整个窗口变暗
+            assert!(closed != corner(&window.shot(&format!("dialog-{dialog}"))), "{dialog} 没打开");
+        }
+    }
+
+    #[test]
+    fn rows_and_their_buttons_can_be_clicked() {
+        let mut window = Window::new(sample(), theme::themes().1);
+        window.shot("accounts-dark");
+        window.click(330.0, 249.0);
+        assert_eq!(window.app.accounts.picked(), ["demo_user01"]);
+        window.context.input.command = true;
+        window.click(330.0, 329.0);
+        window.context.input.command = false;
+        assert_eq!(window.app.accounts.picked(), ["demo_user01", "demo_user03"]);
+        window.shot("accounts-picked");
+        // 第一行的“登出”
+        window.click(1052.0, 249.0);
+        assert_eq!(window.app.statuses["demo_user01"], Status::Offline);
+        // 第二行的“更多”菜单
+        window.click(1131.0, 289.0);
+        window.shot("accounts-menu");
+    }
+
+    #[test]
+    fn accounts_can_be_typed_in() {
+        let mut window = Window::new(ToolApp::new(Store::in_memory()), theme::themes().0);
+        window.open("import");
+        window.type_text("alice----pw1\nbob----pw2");
+        window.shot("import-typed");
+        // “导入”按钮
+        window.click(798.0, 516.0);
+        let names: Vec<&str> = window.app.data.rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["alice", "bob"]);
+        window.shot("import-done");
+    }
+
+    #[test]
+    fn confirmations_and_bindings_show() {
+        let mut window = Window::new(sample(), theme::themes().0);
+        window.open("confirmations");
+        let mut trade = steam::confirm::Confirmation::default();
+        (trade.id, trade.kind, trade.created_at) = ("1".into(), 2, 1_700_000_000);
+        trade.headline = "Trade with Alice".into();
+        trade.summary = vec!["You will give up 3 items".into(), "You will receive nothing".into()];
+        let mut listing = trade.clone();
+        (listing.id, listing.kind, listing.headline) = ("2".into(), 3, "Sell - Fracture Case".into());
+        window.app.handle(Event::Confirmations(String::new(), Ok(vec![trade, listing])));
+        window.settle();
+        window.shot("confirmations-list");
+    }
+
+    #[test]
+    fn log_opens_over_the_page() {
+        let mut app = ToolApp::new(Store::in_memory());
         app.page = Page::Settings;
         app.probing = true;
         app.handle(Event::ProbeFinished(Err("连接 Steam 超时".to_owned())));
         assert!(!app.probing);
-        let (_, dark) = theme::themes();
-        let closed = render(&mut app, dark, "settings-dark");
         app.write(
             Level::Warn,
             "这是一条比较长的警告，用来看看在面板里换行之后的样子是不是还能读，一行放不下就折到下一行",
         );
-        app.log.toggle();
-        assert!(closed != render(&mut app, dark, "log-dark"));
-        let (light, _) = theme::themes();
-        for i in 0..60 {
-            app.write(Level::Info, format!("第 {i} 条"));
-        }
-        render(&mut app, light, "log-light");
+        let mut window = Window::new(app, theme::themes().1);
+        let closed = window.shot("settings-dark");
+        window.click(SIZE.0 - 42.0, SIZE.1 - 42.0);
+        assert!(closed != window.shot("log-dark"));
     }
 }
