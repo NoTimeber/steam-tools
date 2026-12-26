@@ -10,7 +10,7 @@ import {sendGcRequest} from '../steam/gc-client.ts';
 import type {ProtoType} from '../steam/gc-client.ts';
 import {gameConfig, normalizeGame} from '../steam/games.ts';
 import type {GameId} from '../steam/games.ts';
-import {CURRENCY_ISO_TO_COUNTRY, currencyIdToIso, normalizeCountryCode} from '../steam/currencies.ts';
+import {CURRENCY_ISO_TO_COUNTRY, CURRENCY_ISO_TO_STORE_ID, currencyIdToIso, normalizeCountryCode, storeCurrencyIdToIso} from '../steam/currencies.ts';
 import {decodePriceSheet} from '../steam/price-sheet.ts';
 import type {DecodedPriceSheet} from '../steam/price-sheet.ts';
 import {authorizeMicroTxn, waitForMicroTxnRequest} from '../steam/microtxn.ts';
@@ -92,15 +92,27 @@ export function longToString(value: unknown): string {
 	return String(value);
 }
 
-/** 乌拉圭账号的商店币种:钱包 41 / 商店 40 / ISO=UYU / 未知(0)都归成 40;其它原样 */
+/**
+ * 钱包币种 → GC 商店币种编号。两套编号互相重叠,所以先按 ISO 查商店编号表,不看数字。
+ * USD 是基准币种、下单时省略,不换算;ISO 查不到时,乌拉圭账号(钱包 41 / 商店 40 / 未知 0)归成 40,其它原样。
+ */
 export function normalizeStoreCurrency(currency: unknown, country: unknown, currencyISO: unknown): number {
 	const numeric = Number(currency || 0);
-	const normalizedCountry = normalizeCountryCode(country);
 	const iso = String(currencyISO || '').trim().toUpperCase();
-	if (normalizedCountry === 'UY' && (numeric === UY_WALLET_CURRENCY || numeric === UY_STORE_CURRENCY || iso === 'UYU' || numeric === 0)) {
+	const storeId = CURRENCY_ISO_TO_STORE_ID[iso];
+	if (storeId != null && iso !== 'USD') {
+		return storeId;
+	}
+	if (normalizeCountryCode(country) === 'UY' && (numeric === UY_WALLET_CURRENCY || numeric === UY_STORE_CURRENCY || numeric === 0)) {
 		return UY_STORE_CURRENCY;
 	}
 	return numeric;
+}
+
+/** 是不是基准币种 USD。有 ISO 就只看 ISO:商店编号 1 是 GBP,不能当成钱包的 1(USD) */
+function isUsd(currencyISO: string, walletCurrency: number): boolean {
+	const iso = currencyISO.trim().toUpperCase();
+	return iso ? iso === 'USD' : walletCurrency === USD_CURRENCY;
 }
 
 export interface StoreData {
@@ -147,7 +159,7 @@ function tf2PurchaseCountry(storeData: StoreData, order: PurchaseOrder, currency
 /**
  * PurchaseInit 载荷。CS2 和 TF2 共用的规则(都是实测出来的,违反会得到 result=8 InvalidParam):
  *   1) USD 是价目表的基准币种(价位本身就是美分),子表里没有 USD 行:USD 账号省略 currency;
- *   2) 乌拉圭钱包币种 41 要换成商店的 40(normalizeStoreCurrency);
+ *   2) currency 要发 GC 商店编号,不是钱包编号,如 UYU 41→40、CHF 4→24、EUR 3→2(normalizeStoreCurrency);
  *   3) purchase_type=0 会被拒:CS2 不发;TF2 只卖钥匙,钥匙也不发。
  * TF2 乌拉圭钥匙按价目表里的 UYU 价计价(没有就用 9600)。
  */
@@ -172,7 +184,7 @@ export function buildPurchaseInit(game: unknown, order: PurchaseOrder, storeData
 			}
 			return line;
 		});
-		const isBaseCurrency = String(order.currencyISO || '').trim().toUpperCase() === 'USD' || currency === USD_CURRENCY;
+		const isBaseCurrency = isUsd(String(order.currencyISO || ''), Number(storeData.currency || 0));
 		const body: PurchaseInitPlan['body'] = {country, language: PURCHASE_LANGUAGE_CODE, line_items: lineItems};
 		if (!isBaseCurrency) {
 			body.currency = currency;
@@ -188,7 +200,7 @@ export function buildPurchaseInit(game: unknown, order: PurchaseOrder, storeData
 	const currencyISO = String(order.currencyISO || storeData.currencyISO || currencyIdToIso(walletCurrency) || '').trim().toUpperCase();
 	const country = String(storeData.country || attempt.country || attempt.loginGeoCountry || '').trim().toUpperCase();
 	const currency = normalizeStoreCurrency(walletCurrency, country, currencyISO);
-	const isBaseCurrency = currencyISO === 'USD' || currency === USD_CURRENCY;
+	const isBaseCurrency = isUsd(currencyISO, walletCurrency);
 	const lineItems = order.items.map(item => ({
 		item_def_id: Number(item.itemDefId),
 		quantity: Number(item.quantity || 0),
@@ -294,17 +306,18 @@ export function createStoreGc(options: StoreGcOptions) {
 		const parsedPriceSheet = await decodePriceSheet(rawPriceSheet);
 		const responseCurrency = Number(response.currency || response.currency_deprecated || 0);
 
+		// 回包里的币种是 GC 商店编号,请求里的是钱包编号,换成 ISO 要各查各的表。
 		// 两款游戏取币种/国家的优先级不同(CS2 以请求时的钱包币种为准,TF2 以回包为准),保持原样
 		let currency: number;
 		let currencyISO: string;
 		let country: string;
 		if (game === 'tf2') {
 			currency = Number(responseCurrency || requestedCurrency || 0);
-			currencyISO = String(attempt.currencyISO || currencyIdToIso(attempt.currency) || currencyIdToIso(currency) || '').trim().toUpperCase();
+			currencyISO = String(attempt.currencyISO || currencyIdToIso(requestedCurrency) || storeCurrencyIdToIso(responseCurrency) || '').trim().toUpperCase();
 			country = normalizeCountryCode(attempt.country || attempt.loginGeoCountry || response.country || response.country_deprecated || CURRENCY_ISO_TO_COUNTRY[currencyISO]);
 		} else {
 			currency = requestedCurrency || responseCurrency;
-			currencyISO = String(attempt.currencyISO || currencyIdToIso(requestedCurrency || responseCurrency) || '').trim().toUpperCase();
+			currencyISO = String(attempt.currencyISO || currencyIdToIso(requestedCurrency) || storeCurrencyIdToIso(responseCurrency) || '').trim().toUpperCase();
 			country = normalizeCountryCode(attempt.country || attempt.loginGeoCountry || response.country || response.country_deprecated || CURRENCY_ISO_TO_COUNTRY[currencyIdToIso(requestedCurrency)]);
 			// 钱包币种和回包币种不一致(如乌拉圭钱包 41/商店 40)时,下单要用商店的
 			events.addLog(attempt, 'info', `[CS2内购] StoreGetUserData 钱包currency=${requestedCurrency} 回包currency=${Number(response.currency || 0)}(deprecated=${Number(response.currency_deprecated || 0)}) ISO=${currencyISO} country=${country}`);

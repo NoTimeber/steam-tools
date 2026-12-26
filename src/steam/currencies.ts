@@ -57,6 +57,58 @@ export function currencyIdToIso(currency: unknown): string {
 	return String(CURRENCY_ID_TO_ISO[String(currency)] || '').trim().toUpperCase();
 }
 
+// ISO 代码 → GC 商店币种编号。GC 商店(内购)用自己的一套编号,和上面的钱包币种 ID 不同且互相重叠
+// (例如 4:钱包是 CHF,商店是 BRL)。来源:Valve source-sdk-2013 的 game/shared/econ/econ_store.h,enum ECurrency。
+export const CURRENCY_ISO_TO_STORE_ID: Readonly<Record<string, number>> = Object.freeze({
+	USD: 0,
+	GBP: 1,
+	EUR: 2,
+	RUB: 3,
+	BRL: 4,
+	JPY: 8,
+	NOK: 9,
+	IDR: 10,
+	MYR: 11,
+	PHP: 12,
+	SGD: 13,
+	THB: 14,
+	VND: 15,
+	KRW: 16,
+	TRY: 17,
+	UAH: 18,
+	MXN: 19,
+	CAD: 20,
+	AUD: 21,
+	NZD: 22,
+	PLN: 23,
+	CHF: 24,
+	CNY: 25,
+	TWD: 26,
+	HKD: 27,
+	INR: 28,
+	AED: 29,
+	SAR: 30,
+	ZAR: 31,
+	COP: 32,
+	PEN: 33,
+	CLP: 34,
+	ARS: 35,
+	CRC: 36,
+	ILS: 37,
+	KWD: 38,
+	QAR: 39,
+	UYU: 40,
+	KZT: 41,
+	BYN: 42
+});
+
+const STORE_ID_TO_ISO: ReadonlyMap<number, string> = new Map(Object.entries(CURRENCY_ISO_TO_STORE_ID).map(([iso, id]) => [id, iso]));
+
+/** GC 商店币种编号 → ISO;0(USD 或没填,分不清)和未知为 '' */
+export function storeCurrencyIdToIso(currency: unknown): string {
+	return STORE_ID_TO_ISO.get(Number(currency || 0) || -1) ?? '';
+}
+
 /** 2~3 位字母的国家/地区代码转大写,其它一律 '' */
 export function normalizeCountryCode(value: unknown): string {
 	const country = String(value || '').trim().toUpperCase();

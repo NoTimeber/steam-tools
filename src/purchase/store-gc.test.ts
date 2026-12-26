@@ -12,6 +12,7 @@ import type {MessageBody, MessageHeader} from '../steam/microtxn.ts';
 import {EMSG_MICROTXN_AUTHORIZE_RESPONSE, rememberMicroTxnRequest} from '../steam/microtxn.ts';
 import {buildPurchaseInit, createStoreGc, longToString, normalizeStoreCurrency, UY_STORE_CURRENCY} from './store-gc.ts';
 import type {PurchaseOrder, StoreData} from './store-gc.ts';
+import {CURRENCY_ID_TO_ISO, CURRENCY_ISO_TO_STORE_ID, storeCurrencyIdToIso} from '../steam/currencies.ts';
 import type {CatalogItem, CatalogItemBuilder} from './catalog-items.ts';
 
 const require = createRequire(import.meta.url);
@@ -32,13 +33,51 @@ function order(items: PurchaseOrder['items'], overrides: Partial<PurchaseOrder> 
 
 const attemptInfo = {currency: 1, country: 'US', loginGeoCountry: ''};
 
-test('乌拉圭商店币种:钱包 41 / ISO UYU / 未知都归成 40,其它原样', () => {
+test('乌拉圭商店币种:钱包 41 / ISO UYU / 未知都归成 40;美元不换算', () => {
 	assert.equal(normalizeStoreCurrency(41, 'UY', ''), UY_STORE_CURRENCY);
 	assert.equal(normalizeStoreCurrency(0, 'uy', ''), UY_STORE_CURRENCY);
 	assert.equal(normalizeStoreCurrency(1, 'UY', 'UYU'), UY_STORE_CURRENCY);
 	assert.equal(normalizeStoreCurrency(1, 'UY', 'USD'), 1);
-	assert.equal(normalizeStoreCurrency(41, 'US', 'UYU'), 41);
-	assert.equal(normalizeStoreCurrency('3', 'DE', 'EUR'), 3);
+	assert.equal(normalizeStoreCurrency(41, 'US', 'UYU'), 40, '只看币种,不看国家');
+});
+
+// Valve source-sdk-2013 econ_store.h 的 enum ECurrency,和钱包编号不同的那些
+const REMAPPED: Record<string, [wallet: number, store: number]> = {
+	GBP: [2, 1], EUR: [3, 2], CHF: [4, 24], RUB: [5, 3], PLN: [6, 23], BRL: [7, 4], CNY: [23, 25], INR: [24, 28], CLP: [25, 34],
+	PEN: [26, 33], COP: [27, 32], ZAR: [28, 31], HKD: [29, 27], TWD: [30, 26], SAR: [31, 30], AED: [32, 29], ARS: [34, 35],
+	ILS: [35, 37], BYN: [36, 42], KZT: [37, 41], CRC: [40, 36], UYU: [41, 40]
+};
+
+test('下单载荷:每个币种都发 GC 商店编号,金额不变;只有美元省略 currency', () => {
+	for (const [walletId, iso] of Object.entries(CURRENCY_ID_TO_ISO)) {
+		const storeId = CURRENCY_ISO_TO_STORE_ID[iso];
+		if (storeId == null) {
+			continue; // BGN / HRK / CZK / DKK / HUF:GC 商店没有这些币种
+		}
+		const expected = iso === 'USD' ? undefined : REMAPPED[iso]?.[1] ?? Number(walletId);
+		if (REMAPPED[iso]) {
+			assert.equal(Number(walletId), REMAPPED[iso][0], iso);
+		}
+		for (const game of ['cs2', 'tf2'] as const) {
+			// TF2 的 storeData.currency 来自 GC 回包(商店编号),CS2 的来自钱包;两种都要得到同一结果
+			for (const currency of [Number(walletId), storeId]) {
+				const plan = buildPurchaseInit(game, order([{itemDefId: 5021, quantity: 2, unitPriceCents: 190}], {currencyISO: iso, country: 'DE'}),
+					storeData({game, currency, country: 'DE', currencyISO: iso}), {currency: Number(walletId), country: 'DE', loginGeoCountry: ''});
+				assert.equal(plan.body.currency, expected, `${game} ${iso} ${currency}`);
+				assert.equal('currency' in plan.body, iso !== 'USD', `${game} ${iso}`);
+				assert.equal(plan.body.line_items[0]?.cost_in_local_currency, 380);
+			}
+		}
+	}
+});
+
+test('GC 回包的商店编号 → ISO;0 分不清是美元还是没填', () => {
+	assert.equal(storeCurrencyIdToIso(1), 'GBP');
+	assert.equal(storeCurrencyIdToIso(4), 'BRL');
+	assert.equal(storeCurrencyIdToIso(24), 'CHF');
+	assert.equal(storeCurrencyIdToIso(0), '');
+	assert.equal(storeCurrencyIdToIso(255), '');
+	assert.equal(new Set(Object.values(CURRENCY_ISO_TO_STORE_ID)).size, Object.keys(CURRENCY_ISO_TO_STORE_ID).length, '编号不重复');
 });
 
 test('64 位 id 转字符串', () => {
@@ -56,7 +95,7 @@ test('CS2 下单载荷:美元省略 currency,行项总价 = 单价 × 数量,不
 
 test('CS2 下单载荷:非美元带 currency;乌拉圭钱包 41 换成商店 40', () => {
 	const euro = buildPurchaseInit('cs2', order([{itemDefId: 1200, quantity: 1, unitPriceCents: 185}], {currencyISO: 'EUR'}), storeData({currency: 3, country: 'DE', currencyISO: 'EUR'}), attemptInfo);
-	assert.equal(euro.body.currency, 3);
+	assert.equal(euro.body.currency, 2);
 	const uy = buildPurchaseInit('cs2', order([{itemDefId: 1200, quantity: 1, unitPriceCents: 8000}], {currencyISO: 'UYU'}), storeData({currency: 41, country: 'UY', currencyISO: 'UYU'}), attemptInfo);
 	assert.equal(uy.body.currency, 40);
 	assert.match(uy.describe, /钱包41→商店40/);
