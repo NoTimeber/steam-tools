@@ -5,6 +5,7 @@
 //
 // 流程(2026-06 实测可用,与当前 checkout.js 一致):
 //   1. webapi_token        GET  store.steampowered.com/pointssummary/ajaxgetasyncconfig
+//                          拿不到就刷新一次网页 cookie 再取,还不行用 steamLoginSecure 里没过期的访问令牌
 //   2. 取价格              GET  store.steampowered.com/api/packagedetails?packageids=..&cc=国家
 //   3. 新建 GID 购物车     POST api.steampowered.com/IShoppingCartService/CreateNewShoppingCart  → gidshoppingcart
 //   4. 加包(要 costwhenadded) POST api.steampowered.com/IShoppingCartService/AddPackages
@@ -21,6 +22,7 @@
 //   - 钱包给自己买不需要手机/邮箱二次确认,可以全自动。
 //   - dryRun(默认 true):跑到第 6 步(getfinalprice)就停,不扣款,用来安全验证。
 
+import {createStoreSession} from '../accounts/store-session.ts';
 import {STEAM_WEB_USER_AGENT} from '../steam/user-agent.ts';
 
 const STORE = 'https://store.steampowered.com';
@@ -88,6 +90,18 @@ function extractSessionId(cookies: readonly string[]): string {
 	return '';
 }
 
+/** steamLoginSecure(steamid||JWT)里的访问令牌和过期时间(毫秒;读不出为 0) */
+function accessTokenFromCookie(value: string): {token: string; expiresAt: number} {
+	let token = '';
+	try {
+		token = decodeURIComponent(value).split('||')[1] ?? '';
+		const exp = Number(JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')).exp);
+		return {token, expiresAt: Number.isFinite(exp) ? exp * 1000 : 0};
+	} catch {
+		return {token, expiresAt: 0};
+	}
+}
+
 function truncate(value: unknown, max = 400): string {
 	const text = typeof value === 'string' ? value : JSON.stringify(value);
 	if (!text) {
@@ -119,6 +133,8 @@ export interface PurchaseParams {
 	currency?: number | null;
 	/** 默认 true:不扣款 */
 	dryRun?: boolean;
+	/** 商店不认当前 cookie 时调用:换一份新的网页 cookie;换不了返回 null */
+	refreshSession?: () => Promise<{cookies: readonly string[]; sessionid?: string} | null>;
 }
 
 export interface TraceStep {
@@ -158,12 +174,14 @@ export interface PackageInfo {
 export interface CheckoutOptions {
 	fetch?: typeof fetch;
 	sleep?: (ms: number) => Promise<void>;
+	now?: () => number;
 	log?: CheckoutLog;
 }
 
 export function createStoreCheckout(options: CheckoutOptions = {}) {
 	const http = options.fetch ?? ((input, init) => fetch(input, init));
 	const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+	const now = options.now ?? Date.now;
 	const log: CheckoutLog = options.log ?? (() => {});
 
 	async function purchasePackages(params: PurchaseParams): Promise<PurchaseResult> {
@@ -183,18 +201,17 @@ export function createStoreCheckout(options: CheckoutOptions = {}) {
 			throw new Error('未提供有效的 packageid(subid)');
 		}
 
-		const cookieList = cookies.slice();
-		let sessionid = extractSessionId(cookieList);
-		if (!sessionid && params.sessionid) {
-			sessionid = String(params.sessionid).trim();
-			cookieList.push('sessionid=' + sessionid);
+		function openStore(source: readonly string[], fallbackSessionId: string | undefined) {
+			const cookieList = source.filter(Boolean);
+			if (!extractSessionId(cookieList)) {
+				if (!fallbackSessionId) {
+					throw new Error('cookies 中找不到 sessionid,且未单独提供');
+				}
+				cookieList.push('sessionid=' + String(fallbackSessionId).trim());
+			}
+			return createStoreSession({cookies: cookieList, userAgent, fetch: http});
 		}
-		if (!sessionid) {
-			throw new Error('cookies 中找不到 sessionid,且未单独提供');
-		}
-
-		const baseHeaders: Record<string, string> = {Cookie: cookieList.join('; '), 'User-Agent': userAgent, Origin: CHECKOUT, Referer: CHECKOUT + '/'};
-		const formHeaders = {...baseHeaders, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'};
+		let store = openStore(cookies, params.sessionid);
 
 		const trace: PurchaseResult['trace'] = {steps: [], dryRun, country, packageIds};
 		function note(step: string, summary: string, raw?: string): void {
@@ -212,13 +229,45 @@ export function createStoreCheckout(options: CheckoutOptions = {}) {
 			return readJson(await http(url, {headers: baseHeaders}));
 		}
 
-		// 1. webapi_token
-		const tokenBody = await readJson(await http(STORE + '/pointssummary/ajaxgetasyncconfig', {headers: {...baseHeaders, Accept: 'application/json, text/plain, */*'}}));
-		const webapiToken = tokenBody.json?.data?.webapi_token;
-		note('webapi_token', webapiToken ? '已取得' : '未取得', tokenBody.text);
-		if (!webapiToken) {
-			throw new Error('获取 webapi_token 失败(cookie 可能已失效),请重新登录该账号');
+		// 1. webapi_token。还没建购物车、没发起交易,这一步重试不会重复扣款。
+		// trace 和日志只写结果,不写响应原文(里面有令牌)
+		let tokenError = '';
+		async function fetchToken(): Promise<string> {
+			try {
+				const body = await store.getJson(STORE + '/pointssummary/ajaxgetasyncconfig', '商店令牌接口');
+				const token = String(body.json?.data?.webapi_token || '');
+				tokenError = token ? '' : (body.json ? 'Steam 没有返回令牌' : 'Steam 没有认出登录状态,跳回了商店页面');
+				return token;
+			} catch (err) {
+				tokenError = err instanceof Error ? err.message : String(err);
+				return '';
+			}
 		}
+		let webapiToken = await fetchToken();
+		note('webapi_token', webapiToken ? '已取得' : '未取得:' + tokenError);
+		if (!webapiToken && params.refreshSession) {
+			const fresh = await params.refreshSession().catch(() => null);
+			note('refresh_session', fresh ? '已换新的网页 cookie' : '没能换到新的网页 cookie');
+			if (fresh) {
+				store = openStore(fresh.cookies, fresh.sessionid);
+				webapiToken = await fetchToken();
+				note('webapi_token', webapiToken ? '已取得' : '未取得:' + tokenError);
+			}
+		}
+		if (!webapiToken) {
+			const {token, expiresAt} = accessTokenFromCookie(store.cookie('steamLoginSecure'));
+			if (token && expiresAt > now()) {
+				webapiToken = token;
+				note('webapi_token', '改用登录 cookie 里的访问令牌');
+			} else {
+				throw new Error(`获取 webapi_token 失败:${tokenError}${expiresAt ? ';登录 cookie 已过期' : ''}。没有扣款,请重新登录该账号后再买`);
+			}
+		}
+
+		// 后面的请求都用最终这份 cookie(含商店补发的 browserid 等);表单里的 sessionid 必须和 cookie 里的一致
+		const sessionid = decodeURIComponent(store.cookie('sessionid'));
+		const baseHeaders: Record<string, string> = {Cookie: store.cookieHeader(), 'User-Agent': userAgent, Origin: CHECKOUT, Referer: CHECKOUT + '/'};
+		const formHeaders = {...baseHeaders, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'};
 
 		// 2. 价格(AddPackages 的 costwhenadded 要用);取不到用 0,Steam 会在 getfinalprice 重算真实价
 		const prices: Record<number, number> = {};

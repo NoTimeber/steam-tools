@@ -338,6 +338,7 @@ const market = createMarketService({
 const buyGame = createBuyGameService({
 	findAttempt,
 	cookiesFor: profiles.cookiesFor,
+	refreshWebSession: attempt => sessions.refreshWebSession(attempt),
 	fetch: proxy.fetch,
 	emit: (event, task) => io.emit(event, task)
 });
