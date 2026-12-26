@@ -21,7 +21,7 @@ import {createVersionCheck} from './core/version-check.ts';
 import {openStore} from './store/index.ts';
 import type {Store} from './store/index.ts';
 import {loadNameDb} from './items/names.ts';
-import {describeGcItem, loadItemsGameSchema} from './items/schema.ts';
+import {describeGcItem, loadItemsGameSchema, stickerKitName} from './items/schema.ts';
 import type {ItemSchema} from './items/schema.ts';
 import {createFingerprintStore} from './steam/fingerprint.ts';
 import {createSessionManager, safeName} from './steam/session-manager.ts';
@@ -209,13 +209,16 @@ const terminal = createTerminalService({
 	writeCompactJson: (file, value) => writeJsonAtomic(file, value, 0)
 });
 
-// 新建 Steam 客户端时挂 CS2/TF2 GC 模块;终端机在 CS2 模块上挂抓包监听
+// 新建 Steam 客户端时挂 CS2/TF2 GC 模块;终端机和 Major 代币在 CS2 模块上挂 GC 消息监听
 const gcModules = createGcModuleAttacher({
 	GlobalOffensive,
 	TeamFortress2,
 	events: {addLog: (attempt, level, message) => sessions.addLog(attempt, level, message), emit: attempt => sessions.emit(attempt)},
 	inventory,
-	onCs2Module: attempt => terminal.attach(attempt)
+	onCs2Module: attempt => {
+		purchase.major.attach(attempt);
+		terminal.attach(attempt);
+	}
 });
 
 // Steam 登录会话。sessions.attempts 是会话表(id -> attempt),内购/库存/UU 等直接读它。
@@ -296,6 +299,7 @@ const purchase = createPurchaseService({
 	schemas: {cs2: cs2Schema, tf2: tf2Schema},
 	// 内购只声明了它用到的 schema 字段;传回来的就是上面这两个完整 schema
 	describeGcItem: (schema, item) => describeGcItem(schema as ItemSchema, item),
+	stickerName: stickerId => stickerKitName(cs2Schema, stickerId),
 	cacheDir: config.catalogCacheDir,
 	priceSheetDir: config.priceSheetDir,
 	readJson,

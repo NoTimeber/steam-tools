@@ -126,6 +126,7 @@ test('路由表:拆分前 app/server.js 注册的全部保留,另加新版前端
 		'POST /api/terminal/unseal', 'POST /api/terminal/probe', 'POST /api/terminal/advance-offer', 'POST /api/terminal/request-offers',
 		'POST /api/terminal/selftest', 'POST /api/terminal/resolve-offers', 'GET /api/terminal/state',
 		...purchaseAliases,
+		'GET /api/purchase/major', 'POST /api/purchase/major/load', 'POST /api/purchase/major/activate', 'POST /api/purchase/major/prices',
 		'GET /api/purchase/tasks', 'POST /api/purchase/tasks', 'POST /api/task/cs2-purchase', 'POST /api/task/tf2-purchase',
 		'POST /api/steam-purchase/test', 'GET /api/buygame/online-accounts', 'GET /api/buygame/resolve', 'GET /api/buygame/tasks', 'POST /api/buygame/tasks',
 		'GET /api/market/online-accounts', 'GET /api/market/search', 'GET /api/market/pricehistory', 'GET /api/market/context', 'POST /api/market/buyorder', 'GET /api/market/buyorders',

@@ -9,6 +9,8 @@
 //    - gamesPlayed 进入游戏 → appLaunched,GC 模块随后发 ClientHello,这里回 ClientWelcome(→ connectedToGC);
 //    - StoreGetUserData(2500)→ 回 StoreGetUserDataResponse(2501),price_sheet 用 test/fixtures 里的真实样本
 //      (可用 FAKE_GC_PRICE_SHEET_730 / FAKE_GC_PRICE_SHEET_440 换文件)。
+//    - FAKE_MAJOR_TOKENS=1 时:欢迎消息带一份未激活的新加坡 Major 代币(100 枚,余额 0),UseItem(1025)激活它,
+//      VolatileShopSubscribe(9228)回两种贴纸的价格。消息形状按公开的 protobuf 定义推断,不是抓包样本。
 // 3. GC 商店下单(钱包初始 10.00 美元):
 //    - StorePurchaseInit(2510)→ 回 txn_id,随后经 steam-user 的消息分发推一条 ClientMicroTxnAuthRequest;
 //      按真实 GC 实测的规则拒单:带 currency=1(美元)或 purchase_type=0 → result=8,不推授权请求;
@@ -53,6 +55,12 @@ const RUN = process.env.FAKE_STEAM_RUN || '0';
 
 const GC_CLIENT_HELLO = 4006;
 const GC_CLIENT_WELCOME = 4004;
+const GC_SO_UPDATE = 22;
+const GC_SO_DESTROY = 23;
+const GC_USE_ITEM = 1025;
+const GC_VOLATILE_SHOP = 9228;
+const MAJOR_TOKEN_ITEM = {id: '5550001', def_index: 5409, inventory: 1};
+const MAJOR_SEASON = 13;
 const GC_STORE_GET_USER_DATA = 2500;
 const GC_STORE_GET_USER_DATA_RESPONSE = 2501;
 const GC_STORE_PURCHASE_INIT = 2510;
@@ -86,6 +94,17 @@ function gcProtos(appid) {
 	}
 	const tf2 = load('tf2/protobufs/generated/_load');
 	return {welcome: tf2.CMsgClientWelcome, ...store(tf2)};
+}
+
+// 代币用到的 CS2 消息类型(globaloffensive 自带的定义里没有价目表,补在这里)
+function majorProtos() {
+	const load = name => require(require.resolve(name, {paths: [appDir]}));
+	const {root} = load('protobufjs').parse(`syntax = "proto2";
+		message Subscribe { optional uint32 defidx = 1; optional bytes payload = 5; }
+		message Entry { optional fixed64 key = 1; optional uint32 cost = 2; optional uint32 low = 4; optional uint32 high = 5; }
+		message Sheet { optional uint32 version = 1; repeated Entry entries = 2; }`, {keepCase: true});
+	const cs2 = load('globaloffensive/protobufs/generated/_load');
+	return {cs2, useItem: load('globaloffensive/protobufs/generated/base_gcmessages').CMsgUseItem, Subscribe: root.lookupType('Subscribe'), Sheet: root.lookupType('Sheet')};
 }
 
 const decode = (type, payload) => type.toObject(type.decode(payload), {longs: String});
@@ -189,7 +208,10 @@ class FakeSteamUser extends EventEmitter {
 		}
 		setImmediate(() => {
 			if (msgType === GC_CLIENT_HELLO) {
-				this.emit('receivedFromGC', appid, GC_CLIENT_WELCOME, encode(gcProtos(appid).welcome, {version: 1}));
+				const caches = appid === 730 && process.env.FAKE_MAJOR_TOKENS ? this.majorCaches() : [];
+				this.emit('receivedFromGC', appid, GC_CLIENT_WELCOME, encode(gcProtos(appid).welcome, {version: 1, outofdate_subscribed_caches: caches}));
+			} else if (process.env.FAKE_MAJOR_TOKENS && (msgType === GC_USE_ITEM || msgType === GC_VOLATILE_SHOP)) {
+				this.majorMessage(appid, msgType, payload);
 			} else if (msgType === GC_STORE_GET_USER_DATA) {
 				const priceSheet = fs.readFileSync(PRICE_SHEETS[appid]);
 				this.emit('receivedFromGC', appid, GC_STORE_GET_USER_DATA_RESPONSE, encode(gcProtos(appid).storeResponse, {
@@ -224,6 +246,33 @@ class FakeSteamUser extends EventEmitter {
 				handler.call(this, microTxnAuthRequestBody({orderId: txnId, transId, appId: appid, billingTotal: total}), {msg: real.EMsg.ClientMicroTxnAuthRequest});
 			}
 		});
+	}
+
+	majorCaches() {
+		const {cs2} = majorProtos();
+		return [{objects: [
+			{type_id: 1, object_data: [encode(cs2.CSOEconItem, MAJOR_TOKEN_ITEM)]},
+			{type_id: 41, object_data: [encode(cs2.CSOAccountSeasonalOperation, {season_value: MAJOR_SEASON, redeemable_balance: 0})]}
+		]}];
+	}
+
+	majorMessage(appid, msgType, payload) {
+		const {cs2, useItem, Subscribe, Sheet} = majorProtos();
+		if (msgType === GC_USE_ITEM) {
+			if (String(decode(useItem, payload).item_id) !== MAJOR_TOKEN_ITEM.id) {
+				return;
+			}
+			const send = (type, typeId, data) => this.emit('receivedFromGC', appid, type, encode(cs2.CMsgSOSingleObject, {type_id: typeId, object_data: data}));
+			send(GC_SO_DESTROY, 1, encode(cs2.CSOEconItem, {id: MAJOR_TOKEN_ITEM.id}));
+			send(GC_SO_UPDATE, 41, encode(cs2.CSOAccountSeasonalOperation, {season_value: MAJOR_SEASON, redeemable_balance: 100}));
+			return;
+		}
+		const {defidx} = decode(Subscribe, payload);
+		const key = stickerId => ((0xFn << 60n) | (BigInt(stickerId) << 16n) | 1209n).toString();
+		const entries = defidx === 5416
+			? [{key: key(11814), cost: 15, low: 15, high: 25}, {key: key(11815), cost: 60, low: 60, high: 150}]
+			: [];
+		this.emit('receivedFromGC', appid, GC_VOLATILE_SHOP, encode(Subscribe, {defidx, payload: encode(Sheet, {version: 1, entries})}));
 	}
 
 	purchaseFinalize(appid, body) {
