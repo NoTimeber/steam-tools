@@ -6,13 +6,16 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Deserialize;
+use steam::cs2::{Change, Extras};
 use steam::session::{Credentials, Event as Remote, FailKind, Failure, Online, log_in};
 use steam::totp;
 use store::{Session, account_key};
-use tokio::sync::Notify;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::{Mutex, Notify};
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 
+use super::inventory::Ask;
 use super::{Event, Shared, Status, pool};
 use crate::log::Level;
 
@@ -31,18 +34,27 @@ const WEB_RETRY: Duration = Duration::from_secs(60);
 pub struct Live {
     cancel: CancellationToken,
     refresh: Arc<Notify>,
+    asks: UnboundedSender<Ask>,
+}
+
+impl Live {
+    pub fn asks(&self) -> UnboundedSender<Ask> {
+        self.asks.clone()
+    }
 }
 
 /// `delay` 之后开始登录;已经在登录或在线就什么都不做。
 pub fn start(shared: &Arc<Shared>, name: &str, code: String, delay: Duration) {
     let key = account_key(name);
-    let live = Live { cancel: CancellationToken::new(), refresh: Arc::default() };
+    let (asks, asked) = unbounded_channel();
+    let live = Live { cancel: CancellationToken::new(), refresh: Arc::default(), asks };
     let task = Task {
         shared: Arc::clone(shared),
         name: name.to_owned(),
         key: key.clone(),
         cancel: live.cancel.clone(),
         refresh: Arc::clone(&live.refresh),
+        asked: Mutex::new(asked),
     };
     {
         let mut all = shared.live.lock().unwrap_or_else(PoisonError::into_inner);
@@ -116,6 +128,58 @@ struct Task {
     key: String,
     cancel: CancellationToken,
     refresh: Arc<Notify>,
+    asked: Mutex<UnboundedReceiver<Ask>>,
+}
+
+/// 一次在线期间和 CS2 GC 的往来。
+#[derive(Default)]
+struct Cs2 {
+    /// 连上之后是全部物品的磨损和冷却,跟着 GC 的消息更新
+    extras: Option<Arc<Extras>>,
+    waiting: Vec<Ask>,
+}
+
+impl Cs2 {
+    /// 返回要不要(重新)进游戏。
+    fn ask(&mut self, ask: Ask) -> bool {
+        if let Some(extras) = &self.extras {
+            // 等的人已经走了就算了
+            let _ = ask.send(Ok(Arc::clone(extras)));
+            return false;
+        }
+        // 前面的人都等到超时了,说明上次没连上
+        self.waiting.retain(|ask| !ask.is_closed());
+        self.waiting.push(ask);
+        self.waiting.len() == 1
+    }
+
+    fn change(&mut self, change: Change) {
+        match change {
+            Change::Connected(extras) => {
+                let extras = Arc::new(extras);
+                for ask in self.waiting.drain(..) {
+                    let _ = ask.send(Ok(Arc::clone(&extras)));
+                }
+                self.extras = Some(extras);
+            }
+            Change::Refused(reason) => {
+                for ask in self.waiting.drain(..) {
+                    let _ = ask.send(Err(reason.clone()));
+                }
+            }
+            Change::Lost => self.extras = None,
+            Change::Put(id, extra) => {
+                if let Some(extras) = &mut self.extras {
+                    Arc::make_mut(extras).insert(id, extra);
+                }
+            }
+            Change::Removed(id) => {
+                if let Some(extras) = &mut self.extras {
+                    Arc::make_mut(extras).remove(&id);
+                }
+            }
+        }
+    }
 }
 
 impl Task {
@@ -283,6 +347,8 @@ impl Task {
         self.status(Status::Online);
         self.shared.send(Event::Changed);
 
+        let mut cs2 = Cs2::default();
+        let mut asked = self.asked.lock().await;
         let mut web_at = Instant::now();
         let mut web_failures = 0;
         loop {
@@ -291,7 +357,16 @@ impl Task {
                     online.log_off().await;
                     return End::Stopped;
                 }
+                Some(ask) = asked.recv() => if cs2.ask(ask) && let Err(failure) = online.play_cs2().await {
+                    return End::Lost(failure.text);
+                },
                 event = online.next_event() => match event {
+                    Remote::Cs2(change) => {
+                        if matches!(change, Change::Connected(_)) {
+                            self.log(Level::Info, "已连上 CS2 GC");
+                        }
+                        cs2.change(change);
+                    }
                     Remote::Profile { persona, .. } => self.save(|session| session.persona_name = persona),
                     Remote::Wallet { has_wallet, balance, currency } => {
                         let balance = has_wallet.then_some(balance);
@@ -367,6 +442,31 @@ mod tests {
     fn backoff_grows_then_stays() {
         let seconds: Vec<u64> = (0..=6).map(|failures| reconnect_delay(failures).as_secs()).collect();
         assert_eq!(seconds, [5, 60, 120, 240, 480, 600, 600]);
+    }
+
+    #[test]
+    fn everyone_waiting_for_the_gc_gets_an_answer() {
+        use tokio::sync::oneshot::channel;
+
+        let mut cs2 = Cs2::default();
+        let ((first, one), (second, two)) = (channel(), channel());
+        assert!(cs2.ask(first), "第一个来问的要进游戏");
+        assert!(!cs2.ask(second));
+        cs2.change(Change::Refused("维护".into()));
+        assert_eq!(one.blocking_recv().unwrap(), Err("维护".to_owned()));
+        assert!(two.blocking_recv().unwrap().is_err());
+
+        let (gone, _) = channel();
+        assert!(cs2.ask(gone));
+        let (third, three) = channel();
+        assert!(cs2.ask(third), "前一个没等到就走了,要重新进");
+        cs2.change(Change::Connected(Extras::new()));
+        assert!(three.blocking_recv().unwrap().unwrap().is_empty());
+
+        cs2.change(Change::Put(5, steam::cs2::Extra { seed: Some(1), ..Default::default() }));
+        let (fourth, four) = channel();
+        assert!(!cs2.ask(fourth));
+        assert_eq!(four.blocking_recv().unwrap().unwrap()[&5].seed, Some(1));
     }
 
     #[test]

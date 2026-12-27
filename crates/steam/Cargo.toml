@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 base64 = "0.22"
 bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 futures-util = { version = "0.3", features = ["sink"] }
 getrandom = "0.3"
 hmac = "0.12"

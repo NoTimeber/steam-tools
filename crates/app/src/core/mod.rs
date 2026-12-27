@@ -1,5 +1,6 @@
 //! 界面背后的部分:数据、账号的登录任务、代理、手机确认。网络操作在 tokio 里跑,结果经通道送回界面。
 
+pub mod inventory;
 mod online;
 pub mod pool;
 
@@ -9,8 +10,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use cpui::Waker;
+use cpui::{Bitmap, Waker};
 use steam::confirm::{Confirmation, Confirmer};
+use steam::inventory::Item;
 use steam::{cm, totp, web};
 use store::proxies::{Check, CheckStatus, Config, Kind, Proxy};
 use store::{Group, Store, account_key};
@@ -72,6 +74,10 @@ pub enum Event {
     Responded(String, Result<String, String>),
     /// 一个代理检测完了
     Checked(String),
+    /// 账号键、它的库存
+    Inventory(String, Result<Vec<Item>, String>),
+    /// 小图地址、图;下载失败是 None
+    Icon(String, Option<Bitmap>),
 }
 
 /// 名单里的一行,不带密码。

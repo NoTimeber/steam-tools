@@ -11,7 +11,7 @@ use steam::confirm::Confirmation;
 use store::proxies::Binding;
 use store::{ExportRow, NewAccount, account_key, accounts_to_csv, mafile, parse_accounts_csv, parse_accounts_text};
 
-use super::{Cx, footer, read_text, stat, to_ids, to_rows};
+use super::{Cx, footer, natural, read_text, stat, to_ids, to_rows};
 use crate::core::{Event, Row, Status, guard_code};
 use crate::log::Level;
 use crate::money;
@@ -127,31 +127,6 @@ fn rank(status: &Status) -> u8 {
         Status::NeedCode => 3,
         Status::Failed(_) => 4,
         Status::Offline => 5,
-    }
-}
-
-/// 名字按里面的数字大小比:user2 在 user10 前面。
-fn natural(a: &str, b: &str) -> Ordering {
-    let (mut a, mut b) = (a, b);
-    loop {
-        let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
-        let (left, right) = (digits(a), digits(b));
-        if left > 0 && right > 0 {
-            let number = |text: &str, length: usize| text[..length].trim_start_matches('0').to_owned();
-            let (x, y) = (number(a, left), number(b, right));
-            let order = x.len().cmp(&y.len()).then_with(|| x.cmp(&y));
-            if order != Ordering::Equal {
-                return order;
-            }
-            (a, b) = (&a[left..], &b[right..]);
-            continue;
-        }
-        let (mut rest_a, mut rest_b) = (a.chars(), b.chars());
-        match (rest_a.next(), rest_b.next()) {
-            (None, None) => return Ordering::Equal,
-            (x, y) if x != y => return x.cmp(&y),
-            _ => (a, b) = (rest_a.as_str(), rest_b.as_str()),
-        }
     }
 }
 

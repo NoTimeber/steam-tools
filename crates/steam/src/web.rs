@@ -38,6 +38,11 @@ pub fn client(proxy: Option<&Proxy>) -> reqwest::Result<Client> {
     }
 }
 
+/// 下载公开图片用的客户端:不走代理,CDN 换域名时跟着跳转。
+pub fn picture_client() -> reqwest::Result<Client> {
+    Client::builder().user_agent(USER_AGENT).redirect(Policy::limited(3)).timeout(TIMEOUT).build()
+}
+
 /// 查 Steam 时间并记下和本机的差;失败就继续按本机时间。返回差了几秒。
 pub async fn sync_time() -> Option<i64> {
     #[derive(Deserialize)]

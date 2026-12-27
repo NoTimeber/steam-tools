@@ -8,6 +8,7 @@ mod logo;
 mod memory;
 mod money;
 mod pages;
+mod shell;
 mod theme;
 
 use cpui::{Bitmap, Options};

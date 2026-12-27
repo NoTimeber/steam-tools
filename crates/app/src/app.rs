@@ -11,7 +11,7 @@ use crate::log::{Level, Log};
 use crate::logo;
 use crate::memory;
 use crate::pages::list::{self, PAGES, Page};
-use crate::pages::{Cx, accounts::AccountsPage, proxies::ProxiesPage};
+use crate::pages::{Cx, accounts::AccountsPage, inventory::InventoryPage, proxies::ProxiesPage};
 
 const APPEARANCES: [(Appearance, &str); 3] =
     [(Appearance::System, "跟随系统"), (Appearance::Light, "浅色"), (Appearance::Dark, "深色")];
@@ -27,6 +27,7 @@ pub struct ToolApp {
     statuses: HashMap<String, Status>,
     accounts: AccountsPage,
     proxies: ProxiesPage,
+    inventory: InventoryPage,
     probing: bool,
     /// 数据打不开的原因;有的话账号和代理都不能用
     broken: Option<String>,
@@ -56,6 +57,7 @@ impl ToolApp {
             statuses: HashMap::new(),
             accounts: AccountsPage::default(),
             proxies: ProxiesPage::default(),
+            inventory: InventoryPage::default(),
             probing: false,
             broken,
             #[cfg(test)]
@@ -106,6 +108,10 @@ impl ToolApp {
                 self.proxies.checked(&id);
                 self.reload();
             }
+            event @ (Event::Inventory(..) | Event::Icon(..)) => {
+                let Self { core, data, statuses, log, inventory, .. } = self;
+                inventory.handle(event, &mut Cx { core, data, statuses, log });
+            }
             event @ (Event::Confirmations(..) | Event::Responded(..)) => {
                 let Self { core, data, statuses, log, accounts, .. } = self;
                 accounts.handle(event, &mut Cx { core, data, statuses, log });
@@ -143,7 +149,7 @@ impl ToolApp {
 
     fn content(&mut self, ui: &mut Ui<'_>) {
         let entry = list::find(self.page);
-        if matches!(self.page, Page::Accounts | Page::Proxies) {
+        if matches!(self.page, Page::Accounts | Page::Proxies | Page::Inventory) {
             if let Some(error) = &self.broken {
                 ui.column().fill().p(24).gap(16).children(|ui| {
                     ui.title(entry.label);
@@ -151,10 +157,11 @@ impl ToolApp {
                 });
                 return;
             }
-            let Self { core, data, statuses, log, accounts, proxies, page, .. } = self;
+            let Self { core, data, statuses, log, accounts, proxies, inventory, page, .. } = self;
             let mut cx = Cx { core, data, statuses, log };
             match page {
                 Page::Accounts => accounts.show(ui, &mut cx),
+                Page::Inventory => inventory.show(ui, &mut cx),
                 _ => proxies.show(ui, &mut cx),
             }
             return;
@@ -472,6 +479,87 @@ mod tests {
         window.app.handle(Event::Confirmations(String::new(), Ok(vec![trade, listing])));
         window.settle();
         window.shot("confirmations-list");
+    }
+
+    /// 一个在线账号,和一批编的物品。
+    fn with_inventory(theme: Theme) -> Window {
+        use std::sync::Arc;
+        use steam::inventory::{About, Category, Item};
+
+        let kinds = [
+            ("AK-47 | 红线", "步枪", "保密", "久经沙场", Some(0.2134), Some(Category::Skin)),
+            ("命悬一线武器箱", "武器箱", "普通级", "", None, Some(Category::Case)),
+            ("运动手套（★）| 潘多拉之盒", "手套", "非凡", "略有磨损", Some(0.1123), Some(Category::Skin)),
+            ("印花 | 冠军（全息）", "印花", "卓越", "", None, Some(Category::Sticker)),
+            ("P250 | 沙丘", "手枪", "消费级", "战痕累累", Some(0.78), Some(Category::Skin)),
+            ("2024 年服役勋章", "收藏品", "非凡", "", None, None),
+        ];
+        let now = chrono::Utc::now().timestamp();
+        let items = (0..200_u64)
+            .map(|i| {
+                let (name, kind, rarity, exterior, wear, category) = kinds[i as usize % kinds.len()];
+                let about = About {
+                    name: name.into(),
+                    market_name: format!("Item {} (Field-Tested)", i % 6),
+                    kind: kind.into(),
+                    category,
+                    rarity: rarity.into(),
+                    exterior: exterior.into(),
+                    collection: "凤凰收藏品".into(),
+                    icon: format!("icon-{}", i % 6),
+                    tradable: i % 6 != 5,
+                    marketable: i % 6 != 5,
+                    ..About::default()
+                };
+                Item {
+                    asset_id: 40_000_000_000 + i,
+                    about: Arc::new(about),
+                    amount: 1,
+                    tradable_after: (i % 4 == 1).then_some(now + 86400 * (1 + i as i64 % 7)),
+                    wear,
+                    seed: wear.map(|_| 661),
+                }
+            })
+            .collect();
+        let pixels = [217_u8, 119, 6, 255].repeat(64 * 48);
+        let icon = cpui::Bitmap::from_rgba(64, 48, pixels).unwrap();
+        let mut app = sample();
+        app.page = Page::Inventory;
+        app.inventory.put("demo_user01", items, &icon);
+        Window::new(app, theme)
+    }
+
+    #[test]
+    fn inventory_shows_cards_lists_and_details() {
+        let mut window = with_inventory(theme::themes().0);
+        let cards = window.shot("inventory-cards");
+        window.click(310.0, 330.0);
+        assert_eq!(window.app.inventory.looking_at(), 1);
+        window.shot("inventory-item");
+
+        let mut window = with_inventory(theme::themes().1);
+        window.shot("inventory-dark");
+        window.app.inventory.set_view(true, true);
+        window.settle();
+        assert!(cards != window.shot("inventory-list"));
+        window.click(500.0, 330.0);
+        assert!(window.app.inventory.looking_at() > 1);
+        window.shot("inventory-stack");
+    }
+
+    #[test]
+    fn inventory_failure_is_explained() {
+        let mut app = sample();
+        app.page = Page::Inventory;
+        let mut window = Window::new(app, theme::themes().0);
+        window.shot("inventory-loading");
+        // 测试里的账号没有真的登录,很快就会回来说不在线
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_millis(10));
+            window.settle();
+        }
+        window.shot("inventory-failed");
+        assert!(window.app.inventory.failed());
     }
 
     #[test]

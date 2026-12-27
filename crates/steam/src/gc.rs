@@ -1,8 +1,12 @@
 //! GC 消息的封包:`消息号|协议位 (u32) + 头长度 (i32) + CMsgProtoBufHeader + 正文`,放在 CMsgGCClient.payload 里。
 
+use std::io::{Read, Write};
+
+use steam_vent_proto::enums_clientserver::EMsg;
 use steam_vent_proto::protobuf::{self, Message};
 use steam_vent_proto::steammessages_base::CMsgProtoBufHeader;
 use steam_vent_proto::steammessages_clientserver_2::CMsgGCClient;
+use steam_vent_proto::{RpcMessage, RpcMessageWithKind};
 
 pub const CS2_APP_ID: u32 = 730;
 pub const TF2_APP_ID: u32 = 440;
@@ -69,3 +73,37 @@ pub fn decode(message: &CMsgGCClient) -> Result<GcPacket, GcError> {
     };
     Ok(GcPacket { app_id: message.appid(), msg_type: kind & !PROTO_MASK, job_target, body: body.to_vec() })
 }
+
+/// 发给 GC 的外层消息。
+#[derive(Debug)]
+pub struct ToGc(pub CMsgGCClient);
+
+/// GC 发来的外层消息。
+#[derive(Debug, Clone)]
+pub struct FromGc(pub CMsgGCClient);
+
+macro_rules! envelope {
+    ($name:ident, $kind:ident) => {
+        impl RpcMessageWithKind for $name {
+            type KindEnum = EMsg;
+            const KIND: EMsg = EMsg::$kind;
+        }
+
+        impl RpcMessage for $name {
+            fn parse(reader: &mut dyn Read) -> protobuf::Result<Self> {
+                CMsgGCClient::parse_from_reader(reader).map(Self)
+            }
+
+            fn write(&self, writer: &mut dyn Write) -> protobuf::Result<()> {
+                self.0.write_to_writer(writer)
+            }
+
+            fn encode_size(&self) -> usize {
+                self.0.compute_size() as usize
+            }
+        }
+    };
+}
+
+envelope!(ToGc, k_EMsgClientToGC);
+envelope!(FromGc, k_EMsgClientFromGC);

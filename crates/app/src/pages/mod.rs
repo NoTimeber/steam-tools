@@ -1,9 +1,12 @@
 //! 各个页面,和它们共用的东西。
 
 pub mod accounts;
+pub mod inventory;
 pub mod list;
 pub mod proxies;
+pub mod stock;
 
+use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
@@ -88,6 +91,31 @@ pub fn to_rows(picked: &BTreeSet<String>, ids: &[&str]) -> BTreeSet<usize> {
 
 pub fn to_ids(rows: &BTreeSet<usize>, ids: &[&str]) -> BTreeSet<String> {
     rows.iter().filter_map(|at| ids.get(*at)).map(|id| (*id).to_owned()).collect()
+}
+
+/// 名字按里面的数字大小比:user2 在 user10 前面。
+pub fn natural(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a, b);
+    loop {
+        let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+        let (left, right) = (digits(a), digits(b));
+        if left > 0 && right > 0 {
+            let number = |text: &str, length: usize| text[..length].trim_start_matches('0').to_owned();
+            let (x, y) = (number(a, left), number(b, right));
+            let order = x.len().cmp(&y.len()).then_with(|| x.cmp(&y));
+            if order != Ordering::Equal {
+                return order;
+            }
+            (a, b) = (&a[left..], &b[right..]);
+            continue;
+        }
+        let (mut rest_a, mut rest_b) = (a.chars(), b.chars());
+        match (rest_a.next(), rest_b.next()) {
+            (None, None) => return Ordering::Equal,
+            (x, y) if x != y => return x.cmp(&y),
+            _ => (a, b) = (rest_a.as_str(), rest_b.as_str()),
+        }
+    }
 }
 
 /// 读用户选的文本文件。

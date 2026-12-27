@@ -1,5 +1,6 @@
 //! 登录一个账号并守着这条连接。
 
+use std::collections::VecDeque;
 use std::io::Cursor;
 use std::pin::Pin;
 use std::time::Duration;
@@ -9,20 +10,31 @@ use steam_vent::auth::{
     AuthConfirmationHandler, ConfirmationAction, ConfirmationMethod, NullGuardDataStore,
     UserProvidedAuthConfirmationHandler,
 };
-use steam_vent::{Connection, ConnectionError, ConnectionTrait, EResult, LoginError, NetworkError, ReadonlyConnection};
+use steam_vent::{
+    Connection, ConnectionError, ConnectionTrait, EResult, LoginError, NetMessageHeader, NetworkError,
+    ReadonlyConnection,
+};
+use steam_vent_proto::enums_clientserver::EMsg;
 use steam_vent_proto::steammessages_auth_steamclient::{
     CAuthentication_AccessToken_GenerateForApp_Request, ETokenRenewalType,
 };
-use steam_vent_proto::steammessages_clientserver::CMsgClientWalletInfoUpdate;
+use steam_vent_proto::steammessages_clientserver::cmsg_client_games_played::GamePlayed;
+use steam_vent_proto::steammessages_clientserver::{CMsgClientGamesPlayed, CMsgClientWalletInfoUpdate};
 use steam_vent_proto::steammessages_clientserver_login::{
     CMsgClientAccountInfo, CMsgClientLogOff, CMsgClientLoggedOff,
 };
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::cm;
+use crate::cs2::{self, Change};
+use crate::gc::{self, CS2_APP_ID, FromGc, ToGc};
 use crate::transport::{ConnectError, Link, Proxy, connect};
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(45);
+/// 进游戏后等多久跟 GC 打招呼;没回应就再打,间隔翻倍
+const HELLO_FIRST: Duration = Duration::from_millis(500);
+const HELLO_GAP: Duration = Duration::from_secs(2);
+const HELLO_GAP_MAX: Duration = Duration::from_secs(60);
 
 /// 用什么登录。
 pub enum Credentials {
@@ -135,6 +147,8 @@ pub enum Event {
         balance: f64,
         currency: i64,
     },
+    /// CS2 GC 来的变化
+    Cs2(Change),
     /// 被 Steam 登出
     LoggedOff(Failure),
     /// 连接断了
@@ -150,6 +164,10 @@ pub struct Online {
     profile: Events<CMsgClientAccountInfo>,
     wallet: Events<CMsgClientWalletInfoUpdate>,
     logged_off: Events<CMsgClientLoggedOff>,
+    from_gc: Events<FromGc>,
+    /// 还没连上 GC 时:下次什么时候打招呼、之后隔多久
+    hello: Option<(Instant, Duration)>,
+    pending: VecDeque<Change>,
 }
 
 /// 网页登录状态。
@@ -167,6 +185,7 @@ pub async fn log_in(account: &str, credentials: Credentials, proxy: Option<&Prox
         let profile: Events<_> = Box::pin(connection.on::<CMsgClientAccountInfo>());
         let wallet: Events<_> = Box::pin(connection.on::<CMsgClientWalletInfoUpdate>());
         let logged_off: Events<_> = Box::pin(connection.on::<CMsgClientLoggedOff>());
+        let from_gc: Events<_> = Box::pin(connection.on::<FromGc>());
         let closed = link.closed.clone();
         let login = async {
             match credentials {
@@ -191,7 +210,8 @@ pub async fn log_in(account: &str, credentials: Credentials, proxy: Option<&Prox
             result = login => result?,
             () = closed.cancelled() => return Err(Failure::new(FailKind::Network, "登录途中连接断了")),
         };
-        Ok(Online { connection, link, profile, wallet, logged_off })
+        let (hello, pending) = (None, VecDeque::new());
+        Ok(Online { connection, link, profile, wallet, logged_off, from_gc, hello, pending })
     };
     timeout(LOGIN_TIMEOUT, work).await.unwrap_or_else(|_| Err(Failure::new(FailKind::Network, "登录超时")))
 }
@@ -229,9 +249,69 @@ impl Online {
         })
     }
 
+    /// 进 CS2,然后跟它的 GC 打招呼;连上时会有 [`Change::Connected`]。
+    pub async fn play_cs2(&mut self) -> Result<(), Failure> {
+        let game = GamePlayed { game_id: Some(u64::from(CS2_APP_ID)), ..GamePlayed::default() };
+        let playing = CMsgClientGamesPlayed { games_played: vec![game], ..CMsgClientGamesPlayed::default() };
+        self.connection
+            .send_with_kind(playing, EMsg::k_EMsgClientGamesPlayedWithDataBlob)
+            .await
+            .map_err(|error| failure_of(ConnectionError::Network(error), true))?;
+        self.hello = Some((Instant::now() + HELLO_FIRST, HELLO_GAP));
+        Ok(())
+    }
+
+    async fn say_hello(&mut self) {
+        let Ok(message) = cs2::hello()
+            .map_err(gc::GcError::from)
+            .and_then(|body| gc::encode(CS2_APP_ID, cs2::HELLO, gc::JOB_NONE, &body))
+        else {
+            return;
+        };
+        let header = NetMessageHeader {
+            session_id: self.connection.session_id(),
+            steam_id: self.connection.steam_id(),
+            source_app_id: Some(CS2_APP_ID),
+            ..NetMessageHeader::default()
+        };
+        // 发不出去说明连接断了,另外会知道
+        let _ = self.connection.raw_send(header, ToGc(message)).await;
+    }
+
+    fn heard_from_gc(&mut self, message: &FromGc) {
+        let Ok(packet) = gc::decode(&message.0) else { return };
+        if packet.app_id != CS2_APP_ID {
+            return;
+        }
+        // 解不开的消息当没收到:等不到回应的那边会超时
+        for change in cs2::read(&packet).unwrap_or_default() {
+            match change {
+                Change::Connected(_) | Change::Refused(_) => self.hello = None,
+                Change::Lost if self.hello.is_none() => self.hello = Some((Instant::now() + HELLO_FIRST, HELLO_GAP)),
+                Change::Lost => continue,
+                _ => {}
+            }
+            self.pending.push_back(change);
+        }
+    }
+
     pub async fn next_event(&mut self) -> Event {
         loop {
+            if let Some(change) = self.pending.pop_front() {
+                return Event::Cs2(change);
+            }
+            let hello_at = self.hello.map(|(at, _)| at);
             tokio::select! {
+                Some(message) = self.from_gc.next() => if let Ok(message) = message {
+                    self.heard_from_gc(&message);
+                },
+                () = async { sleep_until(hello_at.unwrap_or_else(Instant::now)).await }, if hello_at.is_some() => {
+                    if let Some((at, gap)) = &mut self.hello {
+                        *at = Instant::now() + *gap;
+                        *gap = (*gap * 2).min(HELLO_GAP_MAX);
+                    }
+                    self.say_hello().await;
+                }
                 Some(message) = self.profile.next() => if let Ok(info) = message {
                     return Event::Profile {
                         persona: info.persona_name().to_owned(),
