@@ -1,12 +1,15 @@
 <script setup lang="ts">
 // 内购任务(CS2/TF2 GC 商店):左边商品目录,右边购物车和任务。
-import {onMounted, onUnmounted} from 'vue';
+import {onMounted, onUnmounted, ref} from 'vue';
 import {NButton, NCard, NRadioButton, NRadioGroup, NSpace} from 'naive-ui';
 import type {GameId} from '../api/types.ts';
 import {enterPurchase, gameLabel, leavePurchase, loadCatalog, purchase, refreshAccounts, selectedAccounts, switchGame} from '../stores/purchase.ts';
 import CartPanel from './purchase/CartPanel.vue';
 import CatalogPanel from './purchase/CatalogPanel.vue';
+import MajorTokensModal from './purchase/MajorTokensModal.vue';
 import TaskList from './purchase/TaskList.vue';
+
+const showMajor = ref(false);
 
 onMounted(enterPurchase);
 onUnmounted(leavePurchase);
@@ -30,6 +33,7 @@ onUnmounted(leavePurchase);
 					<NRadioButton value="cs2">CS2</NRadioButton>
 					<NRadioButton value="tf2">TF2</NRadioButton>
 				</NRadioGroup>
+				<NButton v-if="purchase.game === 'cs2'" @click="showMajor = true">Major 代币</NButton>
 				<NButton :loading="purchase.loadingAccounts" @click="refreshAccounts()">刷新账户</NButton>
 				<NButton :disabled="purchase.loadingItems" @click="loadCatalog('items')">刷新商品</NButton>
 				<NButton :disabled="purchase.loadingItems" @click="loadCatalog('rates')">刷新汇率</NButton>
@@ -47,6 +51,7 @@ onUnmounted(leavePurchase);
 				</NCard>
 			</div>
 		</div>
+		<MajorTokensModal :show="showMajor" @close="showMajor = false" />
 	</div>
 </template>
 

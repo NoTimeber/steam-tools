@@ -8,6 +8,7 @@ import {createCatalogItemBuilder} from './catalog-items.ts';
 import type {CatalogItemBuilderOptions} from './catalog-items.ts';
 import {createPurchaseCatalog} from './catalog.ts';
 import type {CatalogOptions} from './catalog.ts';
+import {createMajorTokens} from './major-tokens.ts';
 import {createStoreGc} from './store-gc.ts';
 import type {AttemptEvents} from './store-gc.ts';
 import {createPurchaseTasks, normalizeCartData, publicTask} from './tasks.ts';
@@ -24,6 +25,8 @@ export interface PurchaseServiceOptions {
 	/** 物品 schema(CS2/TF2)和 describeGcItem,见 ../items/schema.ts */
 	schemas: CatalogItemBuilderOptions['schemas'];
 	describeGcItem: CatalogItemBuilderOptions['describeGcItem'];
+	/** CS2 印花编号 → 名称 */
+	stickerName(stickerId: number): string;
 	cacheDir: string;
 	priceSheetDir: string;
 	readJson: CatalogOptions['readJson'];
@@ -52,6 +55,17 @@ export function createPurchaseService(options: PurchaseServiceOptions) {
 	});
 	const tasks = createPurchaseTasks({attempts, catalog, gc, events: options.events, emitTask: options.emitTask, gcTimeoutMs: options.gcTimeoutMs});
 
+	const major = createMajorTokens({
+		attempts,
+		addLog: (attempt, level, message) => options.events.addLog(attempt, level, message),
+		stickerName: options.stickerName,
+		isBusy: accountName => tasks.list().some(task => ['queued', 'running'].includes(task.status)
+			&& task.accounts.some(account => account.account.toLowerCase() === accountName.toLowerCase())),
+		dumpDir: options.priceSheetDir,
+		timeoutMs: options.gcTimeoutMs,
+		logger
+	});
+
 	/** 内购页的账号列表:在线、挂了该游戏 GC 模块的账号,按账号名排序 */
 	function listOnlineAccounts(game: unknown) {
 		const config = gameConfig(game);
@@ -75,7 +89,7 @@ export function createPurchaseService(options: PurchaseServiceOptions) {
 			}));
 	}
 
-	return {catalog, tasks, listOnlineAccounts};
+	return {catalog, tasks, major, listOnlineAccounts};
 }
 
 export type PurchaseService = ReturnType<typeof createPurchaseService>;

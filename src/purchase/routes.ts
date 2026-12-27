@@ -3,7 +3,7 @@
 
 import {gameConfig} from '../steam/games.ts';
 import type {GameId} from '../steam/games.ts';
-import {requestGame, sendError} from '../web/http.ts';
+import {keyedRoute, requestGame, sendError, spreadRoute} from '../web/http.ts';
 import type {Handler, Request, Router} from '../web/http.ts';
 import {normalizeCartData, publicTask} from './index.ts';
 import type {PurchaseService} from './index.ts';
@@ -53,6 +53,12 @@ export function purchaseRoutes(router: Router, {purchase}: {purchase: PurchaseSe
 			router.get(`/api/${prefix}/refresh-rates`, refreshRates);
 		}
 	}
+
+	// CS2 Major 代币:查余额、激活(不可逆)、查贴纸价格。不含兑换。
+	router.get('/api/purchase/major', spreadRoute(() => purchase.major.list(), '读取代币失败'));
+	router.post('/api/purchase/major/load', keyedRoute('account', req => purchase.major.load(req.body?.account), '读取代币失败'));
+	router.post('/api/purchase/major/activate', spreadRoute(req => purchase.major.activate(req.body?.account, req.body?.itemId), '激活代币失败'));
+	router.post('/api/purchase/major/prices', keyedRoute('prices', req => purchase.major.prices(req.body?.account), '查询贴纸价格失败'));
 
 	router.get('/api/purchase/tasks', (req, res) => {
 		res.json({success: true, tasks: purchase.tasks.list()});

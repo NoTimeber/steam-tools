@@ -605,6 +605,13 @@ function getPaintKitDisplayName(schema: ItemSchema, paintKit: Dict | null, defin
 	return humanizeText(code || cleanString(paintKit.name));
 }
 
+/** 印花编号 → 名称:中文本地化里没有就用英文的(新 Major 的印花中文常缺),都没有才用内部名 */
+export function stickerKitName(schema: ItemSchema, stickerId: number): string {
+	const stickerKit = schema.stickerKits[String(stickerId)] || null;
+	const token = cleanString(stickerKit && stickerKit.item_name).replace(/^#/, '');
+	return localizeToken(schema, token) || cleanString(schema.englishTokens[token]) || getStickerKitDisplayName(schema, stickerKit) || `印花 ${stickerId}`;
+}
+
 function getStickerKitDisplayName(schema: ItemSchema, stickerKit: Dict | null): string {
 	if (!stickerKit) {
 		return '';
