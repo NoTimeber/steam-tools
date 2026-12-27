@@ -12,9 +12,15 @@ const TRIES: u32 = 20;
 type Color = [f32; 3];
 
 /// 随机数,种子一样画出来就一样。
-struct Dice(u64);
+pub(super) struct Dice(pub(super) u64);
 
 impl Dice {
+    pub(super) fn new() -> Result<Self, String> {
+        let mut seed = [0; 8];
+        getrandom::fill(&mut seed).map_err(|error| format!("取不到随机数：{error}"))?;
+        Ok(Self(u64::from_le_bytes(seed)))
+    }
+
     /// splitmix64
     fn roll(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -24,7 +30,7 @@ impl Dice {
         z ^ (z >> 31)
     }
 
-    fn below(&mut self, limit: usize) -> usize {
+    pub(super) fn below(&mut self, limit: usize) -> usize {
         (self.roll() % limit.max(1) as u64) as usize
     }
 
@@ -205,9 +211,7 @@ fn paint(seed: u64, size: u32) -> Vec<u8> {
 /// 画一张存进 `folder`。文件名是画面的指纹,已经有的就换一张画。
 pub fn make(folder: &Path, size: u32) -> Result<PathBuf, String> {
     for _ in 0..TRIES {
-        let mut seed = [0; 8];
-        getrandom::fill(&mut seed).map_err(|error| format!("取不到随机数：{error}"))?;
-        let pixels = paint(u64::from_le_bytes(seed), size);
+        let pixels = paint(Dice::new()?.0, size);
         let mut print = DefaultHasher::new();
         pixels.hash(&mut print);
         let path = folder.join(format!("{:016x}.png", print.finish()));

@@ -1234,6 +1234,12 @@ mod tests {
         window.click(811.0, 441.0);
         assert_eq!(window.app.accounts.open_profile().stock()[0], 4);
         assert_eq!(window.app.core.store().profile_library().unwrap().names.len(), 4, "存下来了");
+        window.click(1220.0, 40.0);
+        window.shot("library-make-names");
+        // 默认 50 个
+        window.click(858.0, 474.0);
+        window.shot("library-made-names");
+        assert_eq!(window.app.core.store().profile_library().unwrap().names.len(), 54);
         window.app.accounts.open_profile().show_field(1);
         window.settle();
         let plain = window.shot("library-picked");

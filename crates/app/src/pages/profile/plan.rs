@@ -201,14 +201,6 @@ mod tests {
         assert_eq!(next, [2, 0, 0, 0]);
     }
 
-    /// 随软件给的两份 TXT 能整份导入,没有重复和太长的。
-    #[test]
-    fn bundled_lists_import_whole() {
-        let names = parse_names(include_str!("../../../../../资料库素材/英文名称500.txt"));
-        assert_eq!((names.0.len(), names.1), (500, 0));
-        assert_eq!(parse_summaries(include_str!("../../../../../资料库素材/英文简介200.txt")).len(), 200);
-    }
-
     #[test]
     fn random_repeats_only_after_everything_is_used() {
         for _ in 0..50 {

@@ -10,6 +10,7 @@ use store::ProfileLibrary;
 
 use super::plan::{self, AVATAR, COUNTRY, LABELS, NAME, SUMMARY};
 use super::{Cx, ProfilePage, file_name, thumb};
+use crate::core::names;
 use crate::log::Level;
 use crate::pages::{footer, icon_button, pressable, read_text, to_ids, to_rows};
 
@@ -149,15 +150,23 @@ impl ProfilePage {
     }
 
     fn make_dialog(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
+        let field = self.shelf.field;
         let mut go = false;
-        ui.dialog(MAKE).title("随机生成头像").children(|ui| {
-            ui.text("软件在本机画图案头像，不联网，每张都不一样。").muted();
+        ui.dialog(MAKE).title(format_args!("随机生成{}", LABELS[field])).children(|ui| {
+            ui.text(match field {
+                NAME => "英文名称，有短词、自造词、带数字的等等，不和资料库里的重复。",
+                SUMMARY => "英文短简介，不和资料库里的重复。",
+                _ => "软件在本机画图案头像，不联网，每张都不一样。",
+            })
+            .muted();
             ui.row().gap(8).items_center().children(|ui| {
                 ui.text("生成");
                 ui.number_input(&mut self.make_count, 1..=500).w(100);
-                ui.text("张");
+                ui.text(unit(field));
             });
-            ui.text("图片存在软件旁边的 avatars 文件夹，用到时才读，别删掉。").text_sm().muted();
+            if field == AVATAR {
+                ui.text("图片存在软件旁边的 avatars 文件夹，用到时才读，别删掉。").text_sm().muted();
+            }
             ui.row().w_fill().gap(8).children(|ui| {
                 ui.spacer();
                 if ui.button("取消").outline().clicked() {
@@ -168,9 +177,37 @@ impl ProfilePage {
         });
         if go {
             ui.close_dialog(MAKE);
-            self.shelf.making = true;
             self.shelf.problem.clear();
-            cx.core.make_avatars(self.make_count as usize);
+            if field == AVATAR {
+                self.shelf.making = true;
+                cx.core.make_avatars(self.make_count as usize);
+            } else {
+                self.make_lines(ui, cx);
+            }
+        }
+    }
+
+    /// 随机取名称或简介,加在最后。
+    fn make_lines(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
+        let (field, count) = (self.shelf.field, self.make_count as usize);
+        let (list, made) = if field == SUMMARY {
+            let list = &mut self.library.summaries;
+            let made = names::summaries(count, list);
+            (list, made)
+        } else {
+            let list = &mut self.library.names;
+            let made = names::names(count, list);
+            (list, made)
+        };
+        match made {
+            Ok(made) => {
+                let added = made.len();
+                list.extend(made);
+                if self.save_library(ui, cx) {
+                    ui.toast(format_args!("加了 {added} {}{}，在列表最后", unit(field), LABELS[field])).success();
+                }
+            }
+            Err(error) => cx.failed(ui, error),
         }
     }
 
@@ -199,8 +236,11 @@ impl ProfilePage {
                 if ui.button("从 TXT 导入…").icon(IconName::Upload).outline().clicked() {
                     ui.show_file_dialog(TXT, FileDialog::open_file().title("选 TXT 文件").filter("TXT", &["txt"]));
                 }
-                if ui.button("添加 / 编辑…").icon(IconName::Edit).primary().clicked() {
+                if ui.button("添加 / 编辑…").icon(IconName::Edit).outline().clicked() {
                     self.open_list(ui, field == SUMMARY);
+                }
+                if ui.button("随机生成…").icon(IconName::Sparkle).primary().clicked() {
+                    ui.open_dialog(MAKE);
                 }
             }
             AVATAR => {
@@ -225,8 +265,11 @@ impl ProfilePage {
         let all = items(&self.library, field);
         if all.is_empty() {
             let (icon, hint) = match field {
-                NAME => (IconName::User, "一行一个，可以直接粘贴，也可以从 TXT 导入。最多 32 个字。"),
-                SUMMARY => (IconName::Edit, "一行一条，要换行的地方写 \\n，可以直接粘贴，也可以从 TXT 导入。"),
+                NAME => (IconName::User, "点「随机生成」来一批，也可以自己粘贴或从 TXT 导入，一行一个，最多 32 个字。"),
+                SUMMARY => (
+                    IconName::Edit,
+                    "点「随机生成」来一批，也可以自己粘贴或从 TXT 导入，一行一条，要换行的地方写 \\n。",
+                ),
                 AVATAR => {
                     (IconName::Image, "点「随机生成」让软件画一批，或者选一个放头像的文件夹，支持 JPG、PNG、WebP。")
                 }
