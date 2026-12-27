@@ -1,7 +1,7 @@
 // 账户列表的纯逻辑(不依赖 Vue,单元测试直接用 node 跑):登录状态归并、导入文本解析、余额显示、按序号勾选、按分组筛选、
 // 搜索和粘贴账号列表匹配、账户表的筛选 / 排序 / 余额合计 / 导出。登录状态和导入的规则照搬旧版前端。
 
-import {csvDocument, textCell} from './csv.ts';
+import {csvDocument, parseCsv, textCell} from './csv.ts';
 
 export type LoginStatus = '未登录' | '登录中' | '登录成功' | '登录失败';
 
@@ -270,6 +270,57 @@ export function parseAccountText(text: string): ImportedAccount[] {
 	}
 	if (!rows.length) {
 		throw new Error('请输入账号----密码,一行一个');
+	}
+	return rows;
+}
+
+export interface CsvAccount extends ImportedAccount {
+	/** 没有就是空字符串 */
+	sharedSecret: string;
+}
+
+/** shared_secret 是 20 字节的 base64 */
+const SHARED_SECRET = /^[A-Za-z0-9+/]{27}=$/;
+
+/**
+ * CSV 导入账号:第一行是表头 username,password,sharedSecret(列的顺序、大小写随意,多出来的列忽略),sharedSecret 可以没有或留空。
+ * 有问题的行一起报出来,只报行号和原因,不带内容(里面有密码)
+ */
+export function parseAccountCsv(content: string): CsvAccount[] {
+	const [header, ...body] = parseCsv(content);
+	const columns = (header?.cells ?? []).map(name => name.trim().toLowerCase().replace(/_/g, ''));
+	const nameAt = columns.indexOf('username');
+	const passwordAt = columns.indexOf('password');
+	const secretAt = columns.indexOf('sharedsecret');
+	if (nameAt < 0 || passwordAt < 0) {
+		throw new Error('第一行要是表头 username,password,sharedSecret');
+	}
+	const rows: CsvAccount[] = [];
+	const errors: string[] = [];
+	const seen = new Map<string, number>();
+	for (const {line, cells} of body) {
+		const accountName = (cells[nameAt] ?? '').trim();
+		const password = cells[passwordAt] ?? '';
+		const sharedSecret = secretAt < 0 ? '' : (cells[secretAt] ?? '').trim();
+		const firstLine = seen.get(accountName.toLowerCase());
+		if (!accountName || !password.trim()) {
+			errors.push(`第 ${line} 行缺少${accountName ? '密码' : '账号'}`);
+		} else if (firstLine) {
+			errors.push(`第 ${line} 行和第 ${firstLine} 行的账号重复`);
+		} else if (sharedSecret && !SHARED_SECRET.test(sharedSecret)) {
+			errors.push(`第 ${line} 行的 sharedSecret 格式不对`);
+		}
+		if (accountName && !firstLine) {
+			seen.set(accountName.toLowerCase(), line);
+		}
+		rows.push({accountName, password, sharedSecret});
+	}
+	if (errors.length) {
+		const more = errors.length > 10 ? `;另外还有 ${errors.length - 10} 处` : '';
+		throw new Error(errors.slice(0, 10).join(';') + more);
+	}
+	if (!rows.length) {
+		throw new Error('文件里没有账号');
 	}
 	return rows;
 }

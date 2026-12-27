@@ -15,6 +15,7 @@ Layout:
 Top toolbar actions:
 
 - `导入账户`
+- `导入 CSV`
 - `导入 maFile`
 - `登录选中`
 - `登出选中`
@@ -45,6 +46,22 @@ Rules:
 - one account per line
 - separator is `----`
 - invalid lines are rejected with line-number feedback
+
+### Import CSV
+
+`导入 CSV` accepts one `.csv` file. The first row is the header:
+
+```text
+username,password,sharedSecret
+account1,password1,<20-byte base64>
+account2,password2,
+```
+
+Rules:
+
+- columns may be in any order; `sharedSecret` is optional
+- any invalid row rejects the whole file, with line numbers only (no cell contents)
+- a summary (total / new / existing) is shown before anything is saved
 
 ### Import maFile
 
