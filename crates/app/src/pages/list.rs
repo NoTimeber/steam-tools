@@ -11,7 +11,6 @@ pub enum Page {
     BuyGame,
     Market,
     Uu,
-    Eco,
     Terminal,
     Wallet,
     Settings,
@@ -30,7 +29,7 @@ const fn entry(page: Page, label: &'static str, group: &'static str, icon: IconN
     Entry { page, label, group, icon, summary }
 }
 
-pub const PAGES: [Entry; 11] = [
+pub const PAGES: [Entry; 10] = [
     entry(Page::Accounts, "账户管理", "账户", IconName::Users, "导入账号、分组、登录、令牌验证码和手机确认"),
     entry(Page::Proxies, "代理管理", "账户", IconName::Globe, "代理池、代理组和用量统计"),
     entry(Page::Inventory, "库存管理", "账户", IconName::Package, "查看已登录账号的库存和交易冷却"),
@@ -38,7 +37,6 @@ pub const PAGES: [Entry; 11] = [
     entry(Page::BuyGame, "买游戏", "交易", IconName::Tag, "按 subid 走 Steam 商店结算"),
     entry(Page::Market, "市场", "交易", IconName::Layers, "求购、出售、在售、成交记录和行情"),
     entry(Page::Uu, "UU发货", "交易", IconName::Truck, "悠悠有品自动发货和上架"),
-    entry(Page::Eco, "ECO扫货", "交易", IconName::Zap, "ECO 监控列表和自动购买"),
     entry(Page::Terminal, "终端机开箱", "工具", IconName::Gift, "CS2 终端机解封和报价"),
     entry(Page::Wallet, "充值码兑换", "工具", IconName::CreditCard, "批量兑换钱包充值码"),
     entry(Page::Settings, "运行设置", "系统", IconName::Settings, "外观、内存占用和连接检测"),
