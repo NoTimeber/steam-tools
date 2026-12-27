@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::{DateTime, Local, TimeZone};
 use serde::Deserialize;
 use steam::cs2::{Change, Extras};
 use steam::gc::Game;
@@ -17,8 +18,9 @@ use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 
 use super::inventory::Ask;
-use super::{Event, Gc, Shared, Status, pool};
+use super::{Event, Facts, Gc, Shared, Status, pool};
 use crate::log::Level;
+use crate::money;
 
 /// 第一次登录碰到网络问题时再试几次
 const FIRST_RETRIES: u32 = 2;
@@ -89,6 +91,11 @@ pub fn refresh_web(shared: &Shared, name: &str) -> bool {
     })
 }
 
+/// 登录任务还在不在。
+pub fn is_live(shared: &Shared, name: &str) -> bool {
+    shared.live.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&account_key(name))
+}
+
 /// 不在线返回 false。
 pub fn connect_gc(shared: &Shared, name: &str, game: Option<Game>) -> bool {
     let all = shared.live.lock().unwrap_or_else(PoisonError::into_inner);
@@ -102,20 +109,31 @@ fn reconnect_delay(failures: u32) -> Duration {
     }
 }
 
+/// 登录令牌里写的内容。
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Claims {
+    iss: String,
+    aud: Vec<String>,
+    exp: i64,
+}
+
+impl Claims {
+    fn of(token: &str) -> Option<Self> {
+        let json = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
+        serde_json::from_slice(&json).ok()
+    }
+}
+
+/// 令牌什么时候过期。
+pub fn expiry(token: &str) -> Option<DateTime<Local>> {
+    let claims = Claims::of(token).filter(|claims| claims.exp > 0)?;
+    Local.timestamp_opt(claims.exp, 0).single()
+}
+
 /// 令牌能不能拿来登录客户端(maFile 里的可能只能给手机 App 用)。
 fn usable_token(token: &str) -> bool {
-    #[derive(Deserialize)]
-    struct Claims {
-        #[serde(default)]
-        iss: String,
-        #[serde(default)]
-        aud: Vec<String>,
-        #[serde(default)]
-        exp: i64,
-    }
-    let claims = token.split('.').nth(1).and_then(|part| URL_SAFE_NO_PAD.decode(part).ok());
-    let claims = claims.and_then(|json| serde_json::from_slice::<Claims>(&json).ok());
-    claims.is_some_and(|claims| {
+    Claims::of(token).is_some_and(|claims| {
         claims.iss == "steam" && claims.aud.iter().any(|aud| aud == "client") && claims.exp > totp::now()
     })
 }
@@ -377,6 +395,7 @@ impl Task {
     async fn hold(&self, mut online: Online) -> End {
         let mut token = online.refresh_token();
         let steam_id = online.steam_id();
+        self.learn(|facts| facts.public_ip = online.public_ip());
         self.save(|session| {
             session.steam_id.clone_from(&steam_id);
             session.refresh_token.clone_from(&token);
@@ -440,11 +459,20 @@ impl Task {
                             self.log(Level::Warn, "TF2 GC 断了，正在重连");
                         }
                     }
-                    Remote::Profile { persona, .. } => self.save(|session| session.persona_name = persona),
+                    Remote::Profile { persona, country } => {
+                        self.learn(|facts| facts.login_country = country);
+                        self.save(|session| session.persona_name = persona);
+                    }
                     Remote::Wallet { has_wallet, balance, currency } => {
                         let balance = has_wallet.then_some(balance);
                         let currency = Some(currency).filter(|id| *id > 0);
-                        let saved = self.shared.store().update_wallet(&self.name, has_wallet, balance, currency);
+                        let country = currency.map_or("", money::country);
+                        let saved = {
+                            let store = self.shared.store();
+                            store
+                                .update_wallet(&self.name, has_wallet, balance, currency)
+                                .and_then(|()| store.guess_country(&self.name, country))
+                        };
                         if let Err(error) = saved {
                             self.log(Level::Error, error);
                         }
@@ -474,6 +502,12 @@ impl Task {
                     session.refresh_token.clone_from(token);
                     session.cookie_header = login.cookie_header;
                 });
+                let now = Local::now();
+                let first = self.learn(|facts| facts.web.replace((now, now + WEB_REFRESH)).is_none());
+                if first {
+                    // 不耽误登录,查不到也没关系
+                    tokio::spawn(super::history::learn_country(Arc::clone(&self.shared), self.name.clone()));
+                }
                 Instant::now() + WEB_REFRESH
             }
             Err(failure) => {
@@ -484,6 +518,13 @@ impl Task {
                 Instant::now() + (WEB_RETRY * *failures).min(Duration::from_secs(1800))
             }
         }
+    }
+
+    /// 记下只在这次运行里有用的事,并让详情页更新。
+    fn learn<T>(&self, change: impl FnOnce(&mut Facts) -> T) -> T {
+        let value = change(self.shared.facts().entry(self.key.clone()).or_default());
+        self.shared.send(Event::Session);
+        value
     }
 
     fn save(&self, change: impl FnOnce(&mut Session)) {
@@ -497,6 +538,7 @@ impl Task {
         if let Err(error) = result {
             self.log(Level::Error, format!("登录状态没存上：{error}"));
         }
+        self.shared.send(Event::Session);
     }
 }
 

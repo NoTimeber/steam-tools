@@ -61,6 +61,12 @@ impl Store {
         sealed.map(|sealed| self.open_session(&sealed)).transpose()
     }
 
+    /// 会话上次存的时间(ISO);没有会话为 `None`。
+    pub fn session_saved_at(&self, name: &str) -> Result<Option<String>> {
+        let query = "SELECT updated_at FROM steam_sessions WHERE session_key = ?";
+        Ok(self.db.query_row(query, [session_key(name)], |row| row.get(0)).optional()?)
+    }
+
     fn open_session(&self, sealed: &str) -> Result<Session> {
         Ok(serde_json::from_str(&self.vault.decrypt(sealed, PURPOSE)?)?)
     }

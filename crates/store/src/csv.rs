@@ -118,7 +118,7 @@ pub struct ExportRow {
 }
 
 /// `= + - @` 开头的前面加 `'`,免得 Excel 当公式执行。
-fn text_cell(text: &str) -> String {
+pub fn text_cell(text: &str) -> String {
     let text = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{text}") } else { text.to_owned() };
     if text.contains(['"', ',', '\r', '\n']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text }
 }

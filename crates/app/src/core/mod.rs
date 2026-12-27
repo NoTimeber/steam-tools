@@ -1,5 +1,6 @@
 //! 界面背后的部分:数据、账号的登录任务、代理、手机确认。网络操作在 tokio 里跑,结果经通道送回界面。
 
+mod history;
 pub mod inventory;
 mod online;
 pub mod pool;
@@ -10,9 +11,11 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
+use chrono::{DateTime, Local};
 use cpui::{Bitmap, Waker};
 use steam::confirm::{Confirmation, Confirmer};
 use steam::gc::Game;
+use steam::history::Entry;
 use steam::inventory::Item;
 use steam::{cm, totp, web};
 use store::proxies::{Check, CheckStatus, Config, Kind, Proxy};
@@ -88,6 +91,12 @@ pub enum Event {
     Checked(String),
     /// 账号键、它的库存
     Inventory(String, Result<Vec<Item>, String>),
+    /// 账号键、又读到的一页消费记录
+    HistoryPage(String, Vec<Entry>),
+    /// 账号键、消费记录读完了;true 是太多了没读全
+    HistoryDone(String, Result<bool, String>),
+    /// 有账号的登录令牌、网页登录或昵称变了
+    Session,
     /// 小图地址、图;下载失败是 None
     Icon(String, Option<Bitmap>),
 }
@@ -102,9 +111,35 @@ pub struct Row {
     pub country: String,
     pub balance: Option<f64>,
     pub currency: Option<i64>,
+    /// 导入过 maFile
+    pub has_mafile: bool,
     /// 能手机确认
     pub can_confirm: bool,
     pub shared_secret: String,
+}
+
+/// 账号这次运行里从 Steam 知道的事,不存盘。
+#[derive(Clone, Default)]
+struct Facts {
+    login_country: String,
+    public_ip: String,
+    /// 上次换网页 cookie、下次换的时间
+    web: Option<(DateTime<Local>, DateTime<Local>)>,
+}
+
+/// 详情页要的、名单里没有的资料。不带密码、令牌和 cookie 本身。
+#[derive(Clone, Default, PartialEq)]
+pub struct Detail {
+    pub persona: String,
+    pub login_country: String,
+    pub remember: bool,
+    pub has_password: bool,
+    pub has_refresh_token: bool,
+    pub token_expires: Option<DateTime<Local>>,
+    pub saved_at: Option<DateTime<Local>>,
+    pub cookies: usize,
+    pub web: Option<(DateTime<Local>, DateTime<Local>)>,
+    pub public_ip: String,
 }
 
 #[derive(Default, Clone)]
@@ -119,6 +154,7 @@ pub(crate) struct Shared {
     store: Mutex<Store>,
     pool: Pool,
     live: Mutex<HashMap<String, Live>>,
+    facts: Mutex<HashMap<String, Facts>>,
     sender: Sender<Event>,
     waker: OnceLock<Waker>,
 }
@@ -126,6 +162,10 @@ pub(crate) struct Shared {
 impl Shared {
     pub(crate) fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn facts(&self) -> MutexGuard<'_, HashMap<String, Facts>> {
+        self.facts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn send(&self, event: Event) {
@@ -188,6 +228,7 @@ impl Core {
             store: Mutex::new(store),
             pool: Pool::default(),
             live: Mutex::default(),
+            facts: Mutex::default(),
             sender,
             waker: OnceLock::new(),
         };
@@ -219,6 +260,7 @@ impl Core {
                 Row {
                     group_id: members.remove(&key).unwrap_or_default(),
                     key,
+                    has_mafile: account.has_mafile,
                     can_confirm: !secrets.identity_secret.is_empty(),
                     shared_secret: if secrets.shared_secret.is_empty() {
                         account.shared_secret
@@ -234,6 +276,38 @@ impl Core {
             })
             .collect();
         Ok(Snapshot { rows, groups: store.groups()?, proxies: store.proxies()? })
+    }
+
+    /// 名单里没有这个账号时是 `None`。
+    pub fn detail(&self, key: &str) -> store::Result<Option<Detail>> {
+        let store = self.store();
+        let Some(account) = store.accounts()?.into_iter().find(|account| account.key() == key) else {
+            return Ok(None);
+        };
+        let session = store.session(&account.name)?.unwrap_or_default();
+        let token = if session.refresh_token.is_empty() {
+            store.mafile_secrets(&account.name).ok().flatten().unwrap_or_default().refresh_token
+        } else {
+            session.refresh_token
+        };
+        let saved_at = store.session_saved_at(&account.name)?;
+        let facts = self.shared.facts().get(key).cloned().unwrap_or_default();
+        Ok(Some(Detail {
+            persona: session.persona_name,
+            login_country: facts.login_country,
+            remember: account.remember,
+            has_password: !account.password.is_empty(),
+            has_refresh_token: !token.is_empty(),
+            token_expires: online::expiry(&token),
+            saved_at: saved_at.and_then(|text| Some(DateTime::parse_from_rfc3339(&text).ok()?.with_timezone(&Local))),
+            cookies: session.cookie_header.split(';').filter(|pair| pair.contains('=')).count(),
+            web: facts.web,
+            public_ip: facts.public_ip,
+        }))
+    }
+
+    pub fn slot(&self, key: &str) -> Option<pool::Slot> {
+        self.shared.pool.slot(key)
     }
 
     pub fn slots(&self) -> HashMap<String, pool::Slot> {
@@ -397,12 +471,19 @@ impl Shared {
         store.set_proxies(&config)
     }
 
-    /// 网页登录失效时,在线的账号顺便换一次。
     fn explain(&self, name: &str, error: &steam::confirm::ConfirmError) -> String {
-        if matches!(error, steam::confirm::ConfirmError::NeedLogin) && online::refresh_web(self, name) {
-            return "网页登录过期了，正在自动刷新，过几秒再试".to_owned();
-        }
-        error.to_string()
+        let expired = matches!(error, steam::confirm::ConfirmError::NeedLogin);
+        if expired { self.web_expired(name) } else { error.to_string() }
+    }
+
+    /// 网页登录失效了:在线的账号顺便换一次。返回给用户看的说明。
+    fn web_expired(&self, name: &str) -> String {
+        let text = if online::refresh_web(self, name) {
+            "网页登录过期了，正在自动刷新，过几秒再试"
+        } else {
+            "网页登录已失效，请重新登录这个账号"
+        };
+        text.to_owned()
     }
 }
 

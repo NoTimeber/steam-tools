@@ -190,6 +190,15 @@ impl Store {
         Ok(())
     }
 
+    /// 还不知道国家时才填。
+    pub fn guess_country(&self, name: &str, country: &str) -> Result<()> {
+        self.db.execute(
+            "UPDATE accounts SET country = ? WHERE account_key = ? AND COALESCE(country, '') = ''",
+            params![country, account_key(name)],
+        )?;
+        Ok(())
+    }
+
     pub fn update_wallet(
         &self,
         name: &str,

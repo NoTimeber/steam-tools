@@ -57,6 +57,15 @@ pub fn iso(id: i64) -> &'static str {
     find(id).map_or("", |currency| currency.1)
 }
 
+/// 从钱包币种推断国家/地区。美元很多国家都用,推不出来。
+pub fn country(id: i64) -> &'static str {
+    match iso(id) {
+        "" | "USD" => "",
+        // ISO 4217 的前两位就是国家代码,欧元正好是 EU
+        code => &code[..2],
+    }
+}
+
 /// 「$12.30」;没有符号的写成「12.30 CNY」。
 pub fn format(amount: f64, currency: Option<i64>) -> String {
     match currency.and_then(find) {
@@ -77,5 +86,6 @@ mod tests {
         assert_eq!(format(5.0, Some(4)), "5.00 CHF");
         assert_eq!(format(5.0, None), "5.00");
         assert_eq!(iso(34), "ARS");
+        assert_eq!((country(23), country(3), country(1), country(999)), ("CN", "EU", "", ""));
     }
 }

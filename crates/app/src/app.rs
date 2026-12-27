@@ -111,16 +111,26 @@ impl ToolApp {
             Event::Gc(key, gc) => {
                 self.gcs.insert(key, gc);
             }
-            Event::Changed => self.reload(),
+            Event::Changed => {
+                self.accounts.changed();
+                self.reload();
+            }
+            Event::Session => self.accounts.changed(),
             Event::Checked(id) => {
                 self.proxies.checked(&id);
                 self.reload();
             }
             event @ (Event::Inventory(..) | Event::Icon(..)) => {
+                if let Event::Inventory(key, Ok(items)) = &event {
+                    self.accounts.inventory_read(key, items.len());
+                }
                 let Self { core, data, statuses, gcs, log, inventory, .. } = self;
                 inventory.handle(event, &mut Cx { core, data, statuses, gcs, log });
             }
-            event @ (Event::Confirmations(..) | Event::Responded(..)) => {
+            event @ (Event::Confirmations(..)
+            | Event::Responded(..)
+            | Event::HistoryPage(..)
+            | Event::HistoryDone(..)) => {
                 let Self { core, data, statuses, gcs, log, accounts, .. } = self;
                 accounts.handle(event, &mut Cx { core, data, statuses, gcs, log });
             }
@@ -262,7 +272,7 @@ mod tests {
     use super::*;
     use crate::theme;
 
-    const GC_X: f32 = 545.0;
+    const GC_X: f32 = 755.0;
     const SIZE: (f32, f32) = (1180.0, 760.0);
 
     /// 一个不显示的窗口,可以点和打字。
@@ -417,7 +427,7 @@ mod tests {
     /// 点 GC 列会弹出菜单,连着的也能点。
     #[test]
     fn gc_column_opens_its_menu() {
-        for (name, y) in [("off", 249.0), ("on", 449.0), ("connecting", 489.0)] {
+        for (name, y) in [("off", 386.0), ("on", 586.0), ("connecting", 626.0)] {
             let mut window = Window::new(sample(), theme::themes().0);
             let before = window.shot("gc-column");
             window.click(GC_X, y);
@@ -444,11 +454,12 @@ mod tests {
 
     #[test]
     fn every_dialog_opens() {
-        const DIALOGS: [(Page, &str); 10] = [
+        const DIALOGS: [(Page, &str); 11] = [
             (Page::Accounts, "import"),
             (Page::Accounts, "copy-old"),
-            (Page::Accounts, "groups"),
-            (Page::Accounts, "code"),
+            (Page::Accounts, "import-csv"),
+            (Page::Accounts, "new-group"),
+            (Page::Accounts, "remove-group"),
             (Page::Accounts, "confirmations"),
             (Page::Accounts, "account-proxy"),
             (Page::Accounts, "remove-accounts"),
@@ -472,19 +483,58 @@ mod tests {
     fn rows_and_their_buttons_can_be_clicked() {
         let mut window = Window::new(sample(), theme::themes().1);
         window.shot("accounts-dark");
-        window.click(330.0, 249.0);
-        assert_eq!(window.app.accounts.picked(), ["demo_user01"]);
-        window.context.input.command = true;
-        window.click(330.0, 329.0);
-        window.context.input.command = false;
+        // 点行里的空白不算勾选
+        window.click(460.0, 386.0);
+        assert!(window.app.accounts.picked().is_empty());
+        window.click(254.0, 386.0);
+        window.click(254.0, 466.0);
         assert_eq!(window.app.accounts.picked(), ["demo_user01", "demo_user03"]);
         window.shot("accounts-picked");
         // 第一行的“登出”
-        window.click(1052.0, 249.0);
+        window.click(1007.0, 386.0);
         assert_eq!(window.app.statuses["demo_user01"], Status::Offline);
-        // 第二行的“更多”菜单
-        window.click(1131.0, 289.0);
-        window.shot("accounts-menu");
+        // 第二行的分组菜单
+        let before = window.shot("accounts-picked");
+        window.click(1031.0, 426.0);
+        assert!(before != window.shot("accounts-menu"));
+    }
+
+    #[test]
+    fn sequence_filters_and_columns_work() {
+        let mut window = Window::new(sample(), theme::themes().0);
+        // 按序号勾选 2–4
+        window.click(390.0, 300.0);
+        window.type_text("4");
+        window.click(456.0, 300.0);
+        window.type_text("2");
+        window.click(510.0, 300.0);
+        assert_eq!(window.app.accounts.picked(), ["demo_user02", "demo_user03", "demo_user04"]);
+
+        let mut window = Window::new(sample(), theme::themes().0);
+        let plain = window.shot("accounts-data");
+        window.click(1114.0, 300.0);
+        assert!(plain != window.shot("accounts-filter"));
+        let mut window = Window::new(sample(), theme::themes().0);
+        window.click(1144.0, 300.0);
+        assert!(plain != window.shot("accounts-columns"));
+        // 点分组标签按这个分组筛
+        let mut window = Window::new(sample(), theme::themes().0);
+        window.click(522.0, 386.0);
+        assert!(plain != window.shot("accounts-filtered"));
+    }
+
+    #[test]
+    fn names_and_tabs_lead_to_their_pages() {
+        let mut window = Window::new(sample(), theme::themes().1);
+        window.click(365.0, 386.0);
+        let detail = window.shot("opened-account");
+        // 面包屑回列表
+        window.click(246.0, 35.0);
+        assert!(detail != window.shot("opened-list"));
+        window.click(329.0, 110.0);
+        let groups = window.shot("opened-groups");
+        window.click(260.0, 288.0);
+        assert!(groups != window.shot("opened-group"));
     }
 
     #[test]
@@ -498,6 +548,70 @@ mod tests {
         let names: Vec<&str> = window.app.data.rows.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(names, ["alice", "bob"]);
         window.shot("import-done");
+    }
+
+    #[test]
+    fn account_details_and_groups_show() {
+        let mut window = Window::new(sample(), theme::themes().0);
+        window.app.accounts.open_account("demo_user01", false);
+        window.settle();
+        let overview = window.shot("account-detail");
+        for (level, text) in [(Level::Info, "正在登录"), (Level::Success, "登录成功"), (Level::Error, "掉线了")]
+        {
+            window.app.write(level, format!("demo_user01：{text}"));
+        }
+        window.app.accounts.open_account("demo_user01", true);
+        window.settle();
+        assert!(overview != window.shot("account-log"));
+
+        window.app.accounts.open_groups(None);
+        window.settle();
+        let list = window.shot("groups");
+        let id = window.app.data.groups[0].id.clone();
+        window.app.accounts.open_groups(Some(&id));
+        window.settle();
+        let editor = window.shot("group-edit");
+        assert!(list != editor);
+        window.open("add-accounts");
+        assert!(editor != window.shot("group-add"));
+    }
+
+    #[test]
+    fn purchase_history_is_shown_as_it_arrives() {
+        use steam::history::{Entry, Kind, Money};
+
+        let mut window = Window::new(sample(), theme::themes().0);
+        window.app.accounts.show_history("demo_user01");
+        window.open("history");
+        let entries = |page: usize| -> Vec<Entry> {
+            let kinds = Kind::ALL.into_iter().enumerate();
+            let entry = |(at, kind): (usize, Kind)| {
+                let money = |amount: f64| {
+                    Some(Money { text: format!("¥ {amount:.2}"), amount: Some(amount), currency: "CNY".into() })
+                };
+                Entry {
+                    date: format!("2026-{:02}-{:02}", 12 - page, 20 - at),
+                    date_text: String::new(),
+                    items: vec!["Counter-Strike 2".into(), format!("物品 {at}")],
+                    kind_text: kind.label().into(),
+                    kind,
+                    market_count: if kind == Kind::MarketBuy { 3 } else { 0 },
+                    payment: vec!["Steam 钱包".into()],
+                    refunded: at == 0,
+                    total: money(12.5 * (at + 1) as f64),
+                    wallet_change: money(if kind.is_spending() { -8.0 } else { 8.0 }),
+                    wallet_balance: money(100.0),
+                }
+            };
+            kinds.map(entry).collect()
+        };
+        window.app.handle(Event::HistoryPage("demo_user01".into(), entries(0)));
+        window.settle();
+        let first = window.shot("history-loading");
+        window.app.handle(Event::HistoryPage("demo_user01".into(), entries(1)));
+        window.app.handle(Event::HistoryDone("demo_user01".into(), Err("第 3 页消费记录：请求太频繁".into())));
+        window.settle();
+        assert!(first != window.shot("history-stopped"));
     }
 
     #[test]

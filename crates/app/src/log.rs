@@ -45,6 +45,11 @@ impl Log {
         }
     }
 
+    /// 说这个账号的那些(以「账号名：」开头),从新到旧,去掉开头的账号名。
+    pub fn about<'l>(&'l self, name: &'l str) -> impl Iterator<Item = (&'l Line, &'l str)> {
+        self.lines.iter().rev().filter_map(move |line| Some((line, line.text.strip_prefix(name)?.strip_prefix('：')?)))
+    }
+
     fn clear(&mut self) {
         self.lines.clear();
     }
@@ -179,6 +184,16 @@ mod tests {
         }
         assert_eq!(log.lines.len(), CAPACITY);
         assert_eq!(log.lines[0].text, "3");
+    }
+
+    #[test]
+    fn finds_lines_about_one_account() {
+        let mut log = Log::default();
+        for text in ["user1：登录成功", "user12：登录成功", "启动", "user1：已登出"] {
+            log.push(Level::Info, text);
+        }
+        let texts: Vec<&str> = log.about("user1").map(|(_, text)| text).collect();
+        assert_eq!(texts, ["已登出", "登录成功"]);
     }
 
     #[test]

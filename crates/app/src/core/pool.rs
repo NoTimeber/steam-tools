@@ -106,6 +106,10 @@ impl Pool {
         Ok(Some((proxy.clone(), slot)))
     }
 
+    pub fn slot(&self, key: &str) -> Option<Slot> {
+        self.slots.lock().unwrap_or_else(PoisonError::into_inner).get(key).cloned()
+    }
+
     pub fn slots(&self) -> HashMap<String, Slot> {
         self.slots.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }

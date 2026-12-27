@@ -30,6 +30,8 @@ use crate::cs2::{self, Change};
 use crate::gc::{self, FromGc, Game, GcPacket, ToGc};
 use crate::transport::{ConnectError, Link, Proxy, connect};
 
+/// 登录时报给 Steam 的机器名(steam-vent 里写死的)
+pub const DEVICE_NAME: &str = "DESKTOP-VENT";
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(45);
 /// 进游戏后等多久跟 GC 打招呼;没回应就再打,间隔翻倍
 const HELLO_FIRST: Duration = Duration::from_millis(500);
@@ -223,6 +225,11 @@ pub async fn log_in(account: &str, credentials: Credentials, proxy: Option<&Prox
 impl Online {
     pub fn steam_id(&self) -> String {
         self.connection.steam_id().steam64().to_string()
+    }
+
+    /// Steam 看到的出口 IP。
+    pub fn public_ip(&self) -> String {
+        self.connection.public_ip().map(|ip| ip.to_string()).unwrap_or_default()
     }
 
     /// 下次免密码登录用的令牌。

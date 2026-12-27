@@ -71,15 +71,14 @@ impl Shared {
         let session = self.web_session(name).await?;
         let proxy = self.proxy_for(name)?.map(|(proxy, slot)| pool::endpoint(&proxy, slot.index));
         let result = inventory::fetch(proxy.as_ref(), &session.steam_id, &session.cookie_header, &extras).await;
-        result.map_err(|error| {
-            if error == InventoryError::NeedLogin && online::refresh_web(self, name) {
-                return "网页登录过期了，正在自动刷新，过几秒再试".to_owned();
-            }
-            error.to_string()
-        })
+        result.map_err(
+            |error| {
+                if error == InventoryError::NeedLogin { self.web_expired(name) } else { error.to_string() }
+            },
+        )
     }
 
-    async fn web_session(&self, name: &str) -> Result<store::Session, String> {
+    pub(super) async fn web_session(&self, name: &str) -> Result<store::Session, String> {
         for _ in 0..COOKIE_TRIES {
             let session = self.store().session(name).map_err(|error| error.to_string())?.unwrap_or_default();
             if !session.cookie_header.is_empty() {

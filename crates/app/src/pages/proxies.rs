@@ -6,8 +6,7 @@ use chrono::{Local, TimeZone};
 use cpui::{Align, Color, IconName, TableColumn, Ui};
 use store::proxies::{Binding, CheckStatus, Kind, Protocol, Proxy};
 
-use super::accounts::{icon_button, tick};
-use super::{Cx, footer, stat, to_ids, to_rows};
+use super::{Cx, footer, icon_button, stat, tick, to_ids, to_rows};
 
 const ALL: &str = "*";
 const COLORS: [(&str, u32); 8] = [

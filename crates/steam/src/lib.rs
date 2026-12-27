@@ -4,6 +4,7 @@ pub mod cm;
 pub mod confirm;
 pub mod cs2;
 pub mod gc;
+pub mod history;
 pub mod inventory;
 pub mod lzma;
 pub mod session;

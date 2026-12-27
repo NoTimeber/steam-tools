@@ -15,7 +15,7 @@ mod vault;
 use std::path::PathBuf;
 
 pub use accounts::{Account, account_key};
-pub use csv::{ExportRow, accounts_to_csv, parse_accounts_csv};
+pub use csv::{ExportRow, accounts_to_csv, parse_accounts_csv, text_cell};
 pub use db::Store;
 pub use groups::Group;
 pub use import::{NewAccount, parse_accounts_text};
