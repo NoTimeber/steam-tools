@@ -681,6 +681,112 @@ mod tests {
         }
     }
 
+    /// 地址和参数、要紧的请求头、正文;参数不管顺序,其中的 JSON 也解开了比。
+    #[derive(Debug, PartialEq)]
+    struct Sent {
+        line: String,
+        query: Vec<(String, Value)>,
+        headers: Vec<(String, String)>,
+        form: Vec<(String, Value)>,
+    }
+
+    impl Sent {
+        fn new(method: &str, url: &str, headers: impl Iterator<Item = (String, String)>, body: &str) -> Self {
+            let fields = |text: &str| {
+                let fields = url::form_urlencoded::parse(text.as_bytes());
+                let mut fields: Vec<(String, Value)> = fields
+                    .map(|(name, value)| {
+                        let json = value.starts_with('{').then(|| serde_json::from_str(&value).unwrap());
+                        (name.into_owned(), json.unwrap_or_else(|| json!(value)))
+                    })
+                    .collect();
+                fields.sort_by(|one, other| one.0.cmp(&other.0));
+                fields
+            };
+            let kept = ["cookie", "origin", "referer", "content-type"];
+            let mut headers: Vec<_> = headers
+                .map(|(name, value)| (name.to_lowercase(), value))
+                .filter(|(name, _)| kept.contains(&name.as_str()))
+                .collect();
+            headers.sort();
+            let (path, query) = url.split_once('?').unwrap_or((url, ""));
+            Self { line: format!("{method} {path}"), query: fields(query), headers, form: fields(body) }
+        }
+    }
+
+    /// 同样的输入,发出去的东西和网页版的一样(data/test/record-web-requests.mjs 录的)。
+    #[tokio::test]
+    async fn buying_is_sent_like_the_web_version() {
+        let package = |id: u32| {
+            let price = json!({"final": id * 100, "currency": "CNY"});
+            ok(&json!({id.to_string(): {"success": true, "data": {"name": "x", "price": price}}}))
+        };
+        let items = json!([{"packageid": 10}, {"packageid": 20}]);
+        let price = json!({"success": 1, "base": "1999", "discount": 500, "tax": 0, "currencycode": 23});
+        let mut steam = steam(&[
+            ("ajaxgetasyncconfig", vec![ok(&json!({"data": {"webapi_token": "TOK+/="}}))]),
+            ("packagedetails", vec![package(10), package(20)]),
+            ("AddPackages", vec![ok(&json!({"response": {"contents": {"lineitems": items}}}))]),
+            ("getfinalprice", vec![ok(&price)]),
+        ])
+        .await;
+        let cookies = "steamLoginSecure=7656%7C%7Cabc; sessionid=0123456789abcdef01234567";
+        let real = Checkout::new(None, cookies).unwrap().sites;
+        let base = steam.checkout.sites.store.clone();
+        steam.checkout = Checkout::new(None, cookies).unwrap();
+        steam.checkout.sites =
+            Sites { store: format!("{base}/s"), api: format!("{base}/a"), checkout: format!("{base}/c") };
+        let token = steam.checkout.token().await.unwrap();
+        let order = Order { packages: &[10, 20], country: "CN", currency: 23, approved: Some(1499) };
+        let prepared = steam.checkout.prepare(&token, &order).await.unwrap();
+        assert_eq!(steam.checkout.pay(prepared).await, Paid::Done);
+
+        let to_real = |text: &str| {
+            text.replace(&format!("{base}/s"), &real.store)
+                .replace(&format!("{base}/a"), &real.api)
+                .replace(&format!("{base}/c"), &real.checkout)
+        };
+        let ours: Vec<Sent> = steam
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|text| {
+                let (head, body) = text.split_once("\r\n\r\n").unwrap();
+                let mut lines = head.lines();
+                let mut first = lines.next().unwrap().split(' ');
+                let (method, path) = (first.next().unwrap(), first.next().unwrap());
+                let headers = lines.filter_map(|line| line.split_once(": "));
+                let headers = headers.map(|(name, value)| (name.to_owned(), to_real(value)));
+                Sent::new(method, &to_real(&format!("{base}{path}")), headers, body)
+            })
+            .collect();
+
+        let web: Value = serde_json::from_str(include_str!("../data/test/web-requests.json")).unwrap();
+        let web: Vec<Sent> = web["http"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|request| {
+                let text = |name: &str| request[name].as_str().unwrap();
+                let headers = request["headers"].as_object().unwrap().iter();
+                let headers = headers.map(|(name, value)| (name.clone(), value.as_str().unwrap().to_owned()));
+                Sent::new(text("method"), text("url"), headers, text("body"))
+            })
+            .collect();
+
+        // 查价格有意不一样:网页版一次查几个,Steam 不给;这里一个个查
+        let is_price = |sent: &Sent| sent.line.ends_with("/api/packagedetails");
+        let prices: Vec<&Sent> = ours.iter().filter(|sent| is_price(sent)).collect();
+        assert_eq!(prices.len(), 2);
+        let rest = |all: Vec<Sent>| all.into_iter().filter(|sent| !is_price(sent)).collect::<Vec<_>>();
+        let (ours, web) = (rest(ours), rest(web));
+        assert_eq!((ours.len(), web.len()), (8, 8));
+        for (ours, web) in ours.iter().zip(&web) {
+            assert_eq!(ours, web);
+        }
+    }
+
     #[tokio::test]
     async fn pays_once_and_waits_for_the_result() {
         let steam = steam(&[(

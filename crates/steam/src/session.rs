@@ -33,7 +33,7 @@ use crate::cm;
 use crate::cs2::{self, Change};
 use crate::gc::{self, FromGc, Game, GcPacket, ToGc};
 use crate::shop::major::Tokens;
-use crate::shop::{AuthRequest, Line, Wallet};
+use crate::shop::{AuthRequest, Line, REPLY_TIMEOUT, Wallet};
 use crate::transport::{ConnectError, Link, Proxy, connect};
 
 /// 登录时报给 Steam 的机器名(steam-vent 里写死的)
@@ -272,11 +272,8 @@ impl Online {
     /// 进游戏(原来在别的游戏就换过去),然后跟它的 GC 打招呼,连上时会有
     /// [`Change::Connected`] 或 [`Event::Tf2`];`None` 是退出游戏。
     pub async fn play(&mut self, game: Option<Game>) -> Result<(), Failure> {
-        let game_of = |game: Game| GamePlayed { game_id: Some(u64::from(game.app_id())), ..GamePlayed::default() };
-        let games_played = game.into_iter().map(game_of).collect();
-        let playing = CMsgClientGamesPlayed { games_played, ..CMsgClientGamesPlayed::default() };
         self.connection
-            .send_with_kind(playing, EMsg::k_EMsgClientGamesPlayedWithDataBlob)
+            .send_with_kind(games_played(game), EMsg::k_EMsgClientGamesPlayedWithDataBlob)
             .await
             .map_err(|error| failure_of(ConnectionError::Network(error), true))?;
         self.playing = game;
@@ -298,7 +295,8 @@ impl Online {
             return;
         };
         // 发不出去说明连接断了,另外会知道
-        let _ = self.connection.raw_send(gc_header(&self.connection, game), ToGc(message)).await;
+        let header = gc_header(header_of(&self.connection), game);
+        let _ = self.connection.raw_send(header, ToGc(message)).await;
     }
 
     fn heard_from_gc(&mut self, message: &FromGc) {
@@ -386,13 +384,23 @@ impl Online {
     }
 }
 
-fn gc_header(connection: &Connection, game: Game) -> NetMessageHeader {
+pub(crate) fn games_played(game: Option<Game>) -> CMsgClientGamesPlayed {
+    let game_of = |game: Game| GamePlayed { game_id: Some(u64::from(game.app_id())), ..GamePlayed::default() };
+    let games_played = game.into_iter().map(game_of).collect();
+    CMsgClientGamesPlayed { games_played, ..CMsgClientGamesPlayed::default() }
+}
+
+/// 这个账号发消息用的头。
+fn header_of(connection: &Connection) -> NetMessageHeader {
     NetMessageHeader {
         session_id: connection.session_id(),
         steam_id: connection.steam_id(),
-        source_app_id: Some(game.app_id()),
         ..NetMessageHeader::default()
     }
+}
+
+pub(crate) fn gc_header(account: NetMessageHeader, game: Game) -> NetMessageHeader {
+    NetMessageHeader { source_app_id: Some(game.app_id()), ..account }
 }
 
 /// 从在线账号分出来的线路,可以交给别的任务;账号登出或掉线后就不能用了。
@@ -417,9 +425,10 @@ impl Wire {
 }
 
 impl Line for Wire {
-    async fn send(&self, game: Game, kind: u32, body: Vec<u8>) -> Result<(), String> {
-        let message = gc::encode(game.app_id(), kind, gc::JOB_NONE, &body).map_err(|error| error.to_string())?;
-        let sent = self.connection.raw_send(gc_header(&self.connection, game), ToGc(message)).await;
+    async fn send(&self, game: Game, kind: u32, job: u64, body: Vec<u8>) -> Result<(), String> {
+        let message = gc::encode(game.app_id(), kind, job, &body).map_err(|error| error.to_string())?;
+        let header = gc_header(header_of(&self.connection), game);
+        let sent = self.connection.raw_send(header, ToGc(message)).await;
         sent.map_err(|error| format!("发给 GC 没成功：{error}"))
     }
 
@@ -432,8 +441,10 @@ impl Line for Wire {
     }
 
     async fn authorize(&self, trans_id: u64) -> Result<u32, String> {
-        let reply: AuthorizeReply =
-            self.connection.job(Authorize { trans_id }).await.map_err(|error| error.to_string())?;
+        // 默认只等 10 秒
+        let mut connection = self.connection.clone();
+        connection.set_timeout(REPLY_TIMEOUT);
+        let reply: AuthorizeReply = connection.job(Authorize { trans_id }).await.map_err(|error| error.to_string())?;
         Ok(reply.0)
     }
 
@@ -454,7 +465,7 @@ fn malformed(kind: EMsg, text: &str) -> MalformedBody {
 
 /// ClientMicroTxnAuthRequest,不是 protobuf。
 #[derive(Debug)]
-struct AuthRequestMessage(AuthRequest);
+pub(crate) struct AuthRequestMessage(pub(crate) AuthRequest);
 
 impl EncodableMessage for AuthRequestMessage {
     fn read_body(data: BytesMut, _header: &NetMessageHeader) -> Result<Self, MalformedBody> {

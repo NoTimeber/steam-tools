@@ -6,6 +6,7 @@ pub mod items;
 pub mod major;
 pub mod sheet;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -27,7 +28,7 @@ const FINALIZE_TF2: (u32, u32) = (2512, 2513);
 /// 简体中文
 const LANGUAGE: i32 = 6;
 const OK: u32 = 1;
-const REPLY_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(15);
 /// 成交后等 Steam 推来新余额
 const WALLET_TIMEOUT: Duration = Duration::from_secs(5);
 /// GC 一笔订单最多几件,所有商品加起来;多了 PurchaseInit 会回 result=2
@@ -59,7 +60,7 @@ impl AuthRequest {
     pub fn parse(body: &[u8]) -> Result<Self, kv::BadKv> {
         let root = kv::parse(body.get(1..).ok_or(kv::BadKv)?)?;
         let table = root.table("MessageObject").unwrap_or(&root);
-        let id = |key: &str| table.int(key).and_then(|id| u64::try_from(id).ok()).unwrap_or(0);
+        let id = |key: &str| table.id(key).unwrap_or(0);
         Ok(Self { app_id: id("appid") as u32, order_id: id("orderid"), trans_id: id("transid") })
     }
 }
@@ -75,7 +76,8 @@ pub struct Wallet {
 
 /// 一个账号到 GC 和 Steam 的线路。真的是 [`crate::session::Wire`],测试里用假的。
 pub trait Line: Send + Sync {
-    fn send(&self, game: Game, kind: u32, body: Vec<u8>) -> impl Future<Output = Result<(), String>> + Send;
+    /// `job` 是请求编号,GC 回应时带上;不等回应的填 [`gc::JOB_NONE`]
+    fn send(&self, game: Game, kind: u32, job: u64, body: Vec<u8>) -> impl Future<Output = Result<(), String>> + Send;
     /// 从现在起收到的 GC 消息;连接断了就结束
     fn packets(&self) -> BoxStream<'static, GcPacket>;
     fn auth_requests(&self) -> BoxStream<'static, AuthRequest>;
@@ -105,6 +107,9 @@ async fn wait_for<T, R>(
     }
 }
 
+/// 请求编号,每个请求不一样就行
+static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
+
 /// 发一条 GC 请求,等对应的回应。
 async fn ask<R: Message>(
     line: &impl Line,
@@ -116,7 +121,7 @@ async fn ask<R: Message>(
     let body = body.write_to_bytes().map_err(|error| error.to_string())?;
     // 先订阅再发,回应来得再快也不会漏
     let mut packets = line.packets();
-    line.send(game, kind, body).await?;
+    line.send(game, kind, NEXT_JOB.fetch_add(1, Ordering::Relaxed), body).await?;
     let body = wait_for(&mut packets, what, |packet| {
         (packet.app_id == game.app_id() && packet.msg_type == reply).then_some(packet.body)
     })
@@ -285,16 +290,25 @@ pub(crate) mod tests {
     use std::sync::Mutex;
 
     use futures_util::stream;
+    use serde_json::Value;
+    use steam_vent::{NetMessageHeader, RawNetMessage};
+    use steam_vent_proto::enums_clientserver::EMsg;
+    use steam_vent_proto::steammessages_clientserver_2::CMsgGCClient;
     use tokio::sync::broadcast;
     use tokio::sync::broadcast::error::RecvError;
 
     use super::*;
+    use crate::cs2;
+    use crate::gc::{self, ToGc};
+    use crate::session::{AuthRequestMessage, Authorize, games_played, gc_header};
+    use crate::transport::fix_header;
 
     type Answer = Box<dyn Fn(&Fake, u32, &[u8]) + Send + Sync>;
 
     /// 假线路:发什么都记下来,由 `answer` 决定回什么。
     pub struct Fake {
         pub sent: Mutex<Vec<(u32, Vec<u8>)>>,
+        jobs: Mutex<Vec<u64>>,
         pub authorized: Mutex<Vec<u64>>,
         pub authorize_result: Result<u32, String>,
         packets: broadcast::Sender<GcPacket>,
@@ -307,6 +321,7 @@ pub(crate) mod tests {
         pub fn new(answer: impl Fn(&Self, u32, &[u8]) + Send + Sync + 'static) -> Self {
             Self {
                 sent: Mutex::default(),
+                jobs: Mutex::default(),
                 authorized: Mutex::default(),
                 authorize_result: Ok(1),
                 packets: broadcast::channel(16).0,
@@ -343,7 +358,8 @@ pub(crate) mod tests {
     }
 
     impl Line for Fake {
-        async fn send(&self, _game: Game, kind: u32, body: Vec<u8>) -> Result<(), String> {
+        async fn send(&self, _game: Game, kind: u32, job: u64, body: Vec<u8>) -> Result<(), String> {
+            self.jobs.lock().unwrap().push(job);
             self.sent.lock().unwrap().push((kind, body.clone()));
             (self.answer)(self, kind, &body);
             Ok(())
@@ -481,6 +497,120 @@ pub(crate) mod tests {
         let request = AuthRequest { app_id: 730, order_id: 77, trans_id: 900 };
         assert_eq!(AuthRequest::parse(&body), Ok(request));
         assert!(AuthRequest::parse(&[]).is_err());
+    }
+
+    /// 网页版在同样的输入下发出的东西(data/test/record-web-requests.mjs 录的)。
+    fn web() -> Value {
+        serde_json::from_str(include_str!("../../data/test/web-requests.json")).unwrap()
+    }
+
+    fn frames(web: &Value) -> Vec<Vec<u8>> {
+        web["frames"].as_array().unwrap().iter().map(bytes).collect()
+    }
+
+    fn bytes(hex: &Value) -> Vec<u8> {
+        let hex = hex.as_str().unwrap();
+        (0..hex.len()).step_by(2).map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap()).collect()
+    }
+
+    /// 录的时候用的假账号
+    fn account() -> NetMessageHeader {
+        let steam_id = 76_561_197_960_265_729_u64.try_into().unwrap();
+        NetMessageHeader { session_id: 4242, steam_id, ..NetMessageHeader::default() }
+    }
+
+    /// 线路上的一帧对不对得上网页版的。请求编号只看有没有,其余一个字节都不能差。
+    fn same_frame(web: &[u8], game: Game, kind: u32, job: u64, body: &[u8]) {
+        let web = RawNetMessage::read(web.to_vec()).unwrap();
+        let web_message = CMsgGCClient::parse_from_bytes(&web.data).unwrap();
+        let web_job = web_message.payload()[9..17].try_into().map(u64::from_le_bytes).unwrap();
+        assert_eq!(job == gc::JOB_NONE, web_job == gc::JOB_NONE, "{kind}");
+
+        let header = gc_header(account(), game);
+        let message = ToGc(gc::encode(game.app_id(), kind, web_job, body).unwrap());
+        let ours = RawNetMessage::from_message(header, message).unwrap().into_bytes();
+        let ours = RawNetMessage::read(ours).unwrap();
+        assert_eq!(ours.data, web.data, "{kind}");
+        assert_eq!((ours.kind, ours.is_protobuf), (web.kind, web.is_protobuf));
+        assert_eq!(format!("{:?}", ours.header), format!("{:?}", web.header));
+    }
+
+    fn game_of(web: &Value) -> Game {
+        if web["game"] == "cs2" { Game::Cs2 } else { Game::Tf2 }
+    }
+
+    #[tokio::test]
+    async fn purchases_are_sent_like_the_web_version() {
+        const TRANS: u64 = 18_446_744_073_709_551_000;
+        let web = web();
+        for name in ["cs2_usd", "cs2_chf", "cs2_uyu", "tf2_cny", "tf2_usd", "tf2_uyu"] {
+            let case = &web["gc"][name];
+            let game = game_of(case);
+            let asked = RawNetMessage::read(bytes(&web["incoming"][name])).unwrap();
+            let asked = asked.into_message::<AuthRequestMessage>().unwrap().0;
+            assert_eq!(asked, AuthRequest { app_id: game.app_id(), order_id: 77, trans_id: TRANS }, "{name}");
+
+            let inner = shop(game, 77);
+            let fake = Fake::new(move |fake, kind, body| match kind {
+                2500 => fake.reply(game.app_id(), 2501, &CMsgStoreGetUserDataResponse::new()),
+                2510 => {
+                    let _ = fake.requests.send(asked.clone());
+                    let mut reply = CMsgGCStorePurchaseInitResponse::new();
+                    reply.set_result(1);
+                    reply.set_txn_id(77);
+                    fake.reply(game.app_id(), 2511, &reply);
+                }
+                _ => (inner.answer)(fake, kind, body),
+            });
+            let number = |value: &Value| value.as_u64().unwrap() as u32;
+            let items = case["items"].as_array().unwrap().iter();
+            let order = Order {
+                game,
+                country: case["country"].as_str().unwrap().into(),
+                currency: case["iso"].as_str().unwrap().into(),
+                lines: items.map(|item| line(number(&item[0]), number(&item[1]), number(&item[2]).into())).collect(),
+            };
+            store_data(&fake, game).await.unwrap();
+            buy(&fake, &order).await.unwrap();
+
+            // 查目录、下单、同意扣款、成交
+            let frames = frames(case);
+            assert_eq!(frames.len(), 4);
+            let (sent, jobs) = (fake.sent.lock().unwrap(), fake.jobs.lock().unwrap());
+            assert_eq!(sent.len(), 3);
+            for (((kind, body), job), frame) in sent.iter().zip(jobs.iter()).zip([&frames[0], &frames[1], &frames[3]]) {
+                same_frame(frame, game, *kind, *job, body);
+            }
+
+            assert_eq!(*fake.authorized.lock().unwrap(), [TRANS]);
+            let header = account();
+            let mut ours = RawNetMessage::from_message(header, Authorize { trans_id: TRANS }).unwrap().into_bytes();
+            fix_header(&mut ours);
+            // 请求编号由连接分配,网页版这里是 1
+            ours[15..23].copy_from_slice(&1_u64.to_le_bytes());
+            assert_eq!(ours.as_ref(), frames[2], "{name}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn other_messages_are_sent_like_the_web_version() {
+        let frames = frames(&web()["gc"]["other"]);
+        let fake = Fake::new(|_, _, _| {});
+        let item = 123_456_789_012;
+        let tokens = major::Tokens { balance: Some(0), unused: [(item, 100)].into() };
+        major::activate(&fake, tokens, item).await.unwrap();
+        major::sticker_prices(&fake).await.unwrap_err();
+        let (sent, jobs) = (fake.sent.lock().unwrap(), fake.jobs.lock().unwrap());
+        for (((kind, body), job), frame) in sent.iter().zip(jobs.iter()).zip(&frames[..3]) {
+            same_frame(frame, Game::Cs2, *kind, *job, body);
+        }
+        assert_eq!(sent.len(), 3);
+
+        let playing = RawNetMessage::read(frames[3].clone()).unwrap();
+        assert_eq!(playing.kind, EMsg::k_EMsgClientGamesPlayedWithDataBlob);
+        assert_eq!(games_played(Some(Game::Tf2)).write_to_bytes().unwrap(), playing.data);
+        same_frame(&frames[4], Game::Tf2, cs2::HELLO, gc::JOB_NONE, &[]);
+        same_frame(&frames[5], Game::Cs2, cs2::HELLO, gc::JOB_NONE, &cs2::hello().unwrap());
     }
 
     #[test]

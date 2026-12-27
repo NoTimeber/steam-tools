@@ -141,7 +141,7 @@ pub async fn connect(server: &str, proxy: Option<&Proxy>) -> Result<(UnAuthentic
 }
 
 /// 非 protobuf 消息的头长 36 字节,steam-vent 写成了 32。
-fn fix_header(message: &mut [u8]) {
+pub(crate) fn fix_header(message: &mut [u8]) {
     const PROTOBUF: u8 = 0x80;
     const LENGTH: u8 = 36;
     if message.len() >= usize::from(LENGTH) && message[3] & PROTOBUF == 0 {

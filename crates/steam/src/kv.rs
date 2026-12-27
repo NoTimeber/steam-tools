@@ -8,7 +8,8 @@ pub struct BadKv;
 pub enum Value {
     Table(Table),
     Text(String),
-    Int(i64),
+    /// 放得下有符号和无符号的 64 位整数
+    Int(i128),
     Float(f32),
 }
 
@@ -24,14 +25,18 @@ impl Value {
         if let Self::Table(table) = self { Some(table) } else { None }
     }
 
-    /// 整数,或写成文字的整数。
-    pub fn int(&self) -> Option<i64> {
+    fn number(&self) -> Option<i128> {
         match self {
             Self::Int(value) => Some(*value),
-            Self::Float(value) => Some(value.round() as i64),
+            Self::Float(value) => Some(value.round() as i128),
             Self::Text(text) => text.trim().parse().ok(),
             Self::Table(_) => None,
         }
+    }
+
+    /// 整数,或写成文字的整数。
+    pub fn int(&self) -> Option<i64> {
+        self.number()?.try_into().ok()
     }
 }
 
@@ -47,6 +52,11 @@ impl Table {
 
     pub fn int(&self, key: &str) -> Option<i64> {
         self.get(key)?.int()
+    }
+
+    /// 64 位编号,可能比 i64 能放的还大。
+    pub fn id(&self, key: &str) -> Option<u64> {
+        self.get(key)?.number()?.try_into().ok()
     }
 }
 
@@ -91,9 +101,8 @@ impl Reader<'_> {
                 // 整数、指针、颜色
                 2 | 4 | 6 => Value::Int(i32::from_le_bytes(self.take()?).into()),
                 3 => Value::Float(f32::from_le_bytes(self.take()?)),
-                // 无符号的 64 位;用到的编号和价格都放得下
-                7 => Value::Int(u64::from_le_bytes(self.take()?).try_into().map_err(|_| BadKv)?),
-                10 => Value::Int(i64::from_le_bytes(self.take()?)),
+                7 => Value::Int(u64::from_le_bytes(self.take()?).into()),
+                10 => Value::Int(i64::from_le_bytes(self.take()?).into()),
                 _ => return Err(BadKv),
             };
             entries.push((name, value));

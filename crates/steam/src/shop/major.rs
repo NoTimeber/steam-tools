@@ -15,7 +15,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::{Line, REPLY_TIMEOUT};
 use crate::cs2::WELCOME;
-use crate::gc::{CS2_APP_ID, Game, GcPacket};
+use crate::gc::{CS2_APP_ID, Game, GcPacket, JOB_NONE};
 use crate::lzma;
 use crate::volatile::{ShopSubscribe, VOLATILE_SHOP_SUBSCRIBE, parse_price_sheet};
 
@@ -134,7 +134,7 @@ pub async fn activate(line: &impl Line, mut tokens: Tokens, item: u64) -> Result
     request.set_item_id(item);
     let request = request.write_to_bytes().map_err(|error| error.to_string())?;
     let mut packets = line.packets();
-    line.send(Game::Cs2, USE_ITEM, request).await?;
+    line.send(Game::Cs2, USE_ITEM, JOB_NONE, request).await?;
 
     let richer = |tokens: &Tokens| tokens.balance.unwrap_or(0) > had;
     let gone = |tokens: &Tokens| richer(tokens) || !tokens.unused.contains_key(&item);
@@ -174,7 +174,7 @@ pub async fn sticker_prices(line: &impl Line) -> Result<(Vec<StickerPrice>, Stri
     let mut packets = line.packets();
     for container in STICKER_CONTAINERS {
         let request = ShopSubscribe::request(container).map_err(|error| error.to_string())?;
-        line.send(Game::Cs2, VOLATILE_SHOP_SUBSCRIBE, request).await?;
+        line.send(Game::Cs2, VOLATILE_SHOP_SUBSCRIBE, JOB_NONE, request).await?;
     }
     let mut replies: HashMap<u32, Vec<u8>> = HashMap::new();
     let deadline = Instant::now() + REPLY_TIMEOUT;

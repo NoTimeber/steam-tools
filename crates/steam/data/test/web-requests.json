@@ -1,0 +1,251 @@
+{
+	"http": [
+		{
+			"method": "GET",
+			"url": "https://store.steampowered.com/pointssummary/ajaxgetasyncconfig",
+			"headers": {
+				"Accept": "application/json, text/plain, */*",
+				"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+				"Cookie": "steamLoginSecure=7656%7C%7Cabc; sessionid=0123456789abcdef01234567"
+			},
+			"body": ""
+		},
+		{
+			"method": "GET",
+			"url": "https://store.steampowered.com/api/packagedetails?packageids=10,20&cc=CN",
+			"headers": {
+				"Cookie": "steamLoginSecure=7656%7C%7Cabc; sessionid=0123456789abcdef01234567",
+				"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+				"Origin": "https://checkout.steampowered.com",
+				"Referer": "https://checkout.steampowered.com/"
+			},
+			"body": ""
+		},
+		{
+			"method": "POST",
+			"url": "https://api.steampowered.com/IShoppingCartService/CreateNewShoppingCart/v1/?access_token=TOK%2B%2F%3D",
+			"headers": {
+				"Cookie": "steamLoginSecure=7656%7C%7Cabc; sessionid=0123456789abcdef01234567",
+				"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+				"Origin": "https://checkout.steampowered.com",
+				"Referer": "https://checkout.steampowered.com/",
+				"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"
+			},
+			"body": "input_json=%7B%7D"
+		},
+		{
+			"method": "POST",
+			"url": "https://api.steampowered.com/IShoppingCartService/AddPackages/v1/?access_token=TOK%2B%2F%3D",
+			"headers": {
+				"Cookie": "steamLoginSecure=7656%7C%7Cabc; sessionid=0123456789abcdef01234567",
+				"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+				"Origin": "https://checkout.steampowered.com",
+				"Referer": "https://checkout.steampowered.com/",
+				"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"
+			},
+			"body": "input_json=%7B%22gidshoppingcart%22%3A%22555%22%2C%22cart_items%22%3A%5B%7B%22packageid%22%3A10%2C%22quantity%22%3A1%2C%22is_gift%22%3Afalse%2C%22costwhenadded%22%3A%7B%22amount%22%3A1000%2C%22currencycode%22%3A23%7D%7D%2C%7B%22packageid%22%3A20%2C%22quantity%22%3A1%2C%22is_gift%22%3Afalse%2C%22costwhenadded%22%3A%7B%22amount%22%3A2000%2C%22currencycode%22%3A23%7D%7D%5D%2C%22store_country_code%22%3A%22CN%22%7D"
+		},
+		{
+			"method": "GET",
+			"url": "https://api.steampowered.com/ICheckoutService/ValidateCart/v1/?access_token=TOK%2B%2F%3D&input_json=%7B%22gidshoppingcart%22%3A%22555%22%2C%22context%22%3A%7B%22language%22%3A0%2C%22country_code%22%3A%22CN%22%7D%2C%22for_init_purchase%22%3Atrue%7D",
+			"headers": {
+				"Cookie": "steamLoginSecure=7656%7C%7Cabc; sessionid=0123456789abcdef01234567",
+				"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+				"Origin": "https://checkout.steampowered.com",
+				"Referer": "https://checkout.steampowered.com/"
+			},
+			"body": ""
+		},
+		{
+			"method": "POST",
+			"url": "https://checkout.steampowered.com/checkout/inittransaction/",
+			"headers": {
+				"Cookie": "steamLoginSecure=7656%7C%7Cabc; sessionid=0123456789abcdef01234567",
+				"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+				"Origin": "https://checkout.steampowered.com",
+				"Referer": "https://checkout.steampowered.com/checkout/?cart=555",
+				"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"
+			},
+			"body": "gidShoppingCart=555&gidReplayOfTransID=-1&bUseAccountCart=0&PaymentMethod=steamaccount&abortPendingTransactions=0&bHasCardInfo=0&CardNumber=&CardExpirationYear=&CardExpirationMonth=&FirstName=&LastName=&Address=&AddressTwo=&Country=CN&City=&State=&PostalCode=&Phone=&ShippingFirstName=&ShippingLastName=&ShippingAddress=&ShippingAddressTwo=&ShippingCountry=CN&ShippingCity=&ShippingState=&ShippingPostalCode=&ShippingPhone=&bIsGift=0&GifteeAccountID=&GifteeEmail=&GifteeName=&GiftMessage=&Sentiment=&Signature=&ScheduledSendOnDate=0&BankAccount=&BankCode=&BankIBAN=&BankBIC=&TPBankID=&bSaveBillingAddress=1&gidPaymentID=&bUseRemainingSteamAccount=1&bPreAuthOnly=0&sessionid=0123456789abcdef01234567"
+		},
+		{
+			"method": "GET",
+			"url": "https://checkout.steampowered.com/checkout/getfinalprice/?count=1&transid=9001&purchasetype=self&microtxnid=-1&cart=555&gidReplayOfTransID=-1",
+			"headers": {
+				"Cookie": "steamLoginSecure=7656%7C%7Cabc; sessionid=0123456789abcdef01234567",
+				"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+				"Origin": "https://checkout.steampowered.com",
+				"Referer": "https://checkout.steampowered.com/checkout/?cart=555"
+			},
+			"body": ""
+		},
+		{
+			"method": "POST",
+			"url": "https://checkout.steampowered.com/checkout/finalizetransaction/",
+			"headers": {
+				"Cookie": "steamLoginSecure=7656%7C%7Cabc; sessionid=0123456789abcdef01234567",
+				"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+				"Origin": "https://checkout.steampowered.com",
+				"Referer": "https://checkout.steampowered.com/checkout/?cart=555",
+				"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"
+			},
+			"body": "transid=9001&CardCVV2=&browserInfo=%7B%22language%22%3A%22zh-CN%22%2C%22javaEnabled%22%3A%22false%22%2C%22colorDepth%22%3A24%2C%22screenHeight%22%3A1080%2C%22screenWidth%22%3A1920%7D"
+		},
+		{
+			"method": "GET",
+			"url": "https://checkout.steampowered.com/checkout/transactionstatus/?count=1&transid=9001",
+			"headers": {
+				"Cookie": "steamLoginSecure=7656%7C%7Cabc; sessionid=0123456789abcdef01234567",
+				"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+				"Origin": "https://checkout.steampowered.com",
+				"Referer": "https://checkout.steampowered.com/checkout/?cart=555"
+			},
+			"body": ""
+		}
+	],
+	"gc": {
+		"cs2_usd": {
+			"game": "cs2",
+			"iso": "USD",
+			"wallet": 1,
+			"store": 1,
+			"country": "US",
+			"items": [
+				[
+					1200,
+					3,
+					199
+				]
+			],
+			"frames": [
+				"4c1500802100000009010000000100100110922118da0551ffffffffffffffff59ffffffffffffffff08da0510c4938080081a16c4090080090000005101000000000000000d00000000",
+				"4c1500802100000009010000000100100110922118da0551ffffffffffffffff59ffffffffffffffff08da0510ce938080081a21ce090080090000005102000000000000000a0255531006220808b009100318d504",
+				"81150000240200ffffffffffffffff0100000000000000ef01000000010010019210000098fdffffffffffff01000000",
+				"4c1500802100000009010000000100100110922118da0551ffffffffffffffff59ffffffffffffffff08da0510c8938080081a13c809008009000000510300000000000000084d"
+			]
+		},
+		"cs2_chf": {
+			"game": "cs2",
+			"iso": "CHF",
+			"wallet": 4,
+			"store": 4,
+			"country": "CH",
+			"items": [
+				[
+					1200,
+					2,
+					155
+				],
+				[
+					1203,
+					1,
+					90
+				]
+			],
+			"frames": [
+				"4c1500802100000009010000000100100110922118da0551ffffffffffffffff59ffffffffffffffff08da0510c4938080081a16c4090080090000005101000000000000000d00000000",
+				"4c1500802100000009010000000100100110922118da0551ffffffffffffffff59ffffffffffffffff08da0510ce938080081a2cce090080090000005102000000000000000a02434810061818220808b009100218b602220708b3091001185a",
+				"81150000240200ffffffffffffffff0100000000000000ef01000000010010019210000098fdffffffffffff01000000",
+				"4c1500802100000009010000000100100110922118da0551ffffffffffffffff59ffffffffffffffff08da0510c8938080081a13c809008009000000510300000000000000084d"
+			]
+		},
+		"cs2_uyu": {
+			"game": "cs2",
+			"iso": "UYU",
+			"wallet": 41,
+			"store": 41,
+			"country": "UY",
+			"items": [
+				[
+					1200,
+					1,
+					8000
+				]
+			],
+			"frames": [
+				"4c1500802100000009010000000100100110922118da0551ffffffffffffffff59ffffffffffffffff08da0510c4938080081a16c4090080090000005101000000000000000d00000000",
+				"4c1500802100000009010000000100100110922118da0551ffffffffffffffff59ffffffffffffffff08da0510ce938080081a23ce090080090000005102000000000000000a02555910061828220808b009100118c03e",
+				"81150000240200ffffffffffffffff0100000000000000ef01000000010010019210000098fdffffffffffff01000000",
+				"4c1500802100000009010000000100100110922118da0551ffffffffffffffff59ffffffffffffffff08da0510c8938080081a13c809008009000000510300000000000000084d"
+			]
+		},
+		"tf2_cny": {
+			"game": "tf2",
+			"iso": "CNY",
+			"wallet": 23,
+			"store": 25,
+			"country": "CN",
+			"items": [
+				[
+					5021,
+					20,
+					1700
+				]
+			],
+			"frames": [
+				"4c1500802100000009010000000100100110922118b80351ffffffffffffffff59ffffffffffffffff08b80310c4938080081a16c4090080090000005101000000000000000d00000000",
+				"4c1500802100000009010000000100100110922118b80351ffffffffffffffff59ffffffffffffffff08b80310ce938080081a24ce090080090000005102000000000000000a02434e100618192209089d27101418d08902",
+				"81150000240200ffffffffffffffff0100000000000000ef01000000010010019210000098fdffffffffffff01000000",
+				"4c1500802100000009010000000100100110922118b80351ffffffffffffffff59ffffffffffffffff08b80310d0938080081a13d009008009000000510300000000000000084d"
+			]
+		},
+		"tf2_usd": {
+			"game": "tf2",
+			"iso": "USD",
+			"wallet": 1,
+			"store": 1,
+			"country": "US",
+			"items": [
+				[
+					5021,
+					1,
+					249
+				]
+			],
+			"frames": [
+				"4c1500802100000009010000000100100110922118b80351ffffffffffffffff59ffffffffffffffff08b80310c4938080081a16c4090080090000005101000000000000000d00000000",
+				"4c1500802100000009010000000100100110922118b80351ffffffffffffffff59ffffffffffffffff08b80310ce938080081a21ce090080090000005102000000000000000a02555310062208089d27100118f901",
+				"81150000240200ffffffffffffffff0100000000000000ef01000000010010019210000098fdffffffffffff01000000",
+				"4c1500802100000009010000000100100110922118b80351ffffffffffffffff59ffffffffffffffff08b80310d0938080081a13d009008009000000510300000000000000084d"
+			]
+		},
+		"tf2_uyu": {
+			"game": "tf2",
+			"iso": "UYU",
+			"wallet": 41,
+			"store": 40,
+			"country": "UY",
+			"items": [
+				[
+					5021,
+					2,
+					9600
+				]
+			],
+			"frames": [
+				"4c1500802100000009010000000100100110922118b80351ffffffffffffffff59ffffffffffffffff08b80310c4938080081a16c4090080090000005101000000000000000d00000000",
+				"4c1500802100000009010000000100100110922118b80351ffffffffffffffff59ffffffffffffffff08b80310ce938080081a24ce090080090000005102000000000000000a025559100618282209089d27100218809601",
+				"81150000240200ffffffffffffffff0100000000000000ef01000000010010019210000098fdffffffffffff01000000",
+				"4c1500802100000009010000000100100110922118b80351ffffffffffffffff59ffffffffffffffff08b80310d0938080081a13d009008009000000510300000000000000084d"
+			]
+		},
+		"other": {
+			"frames": [
+				"4c1500802100000009010000000100100110922118da0551ffffffffffffffff59ffffffffffffffff08da051081888080081a18010400800900000051ffffffffffffffff0894b4e4f4cb03",
+				"4c1500802100000009010000000100100110922118da0551ffffffffffffffff59ffffffffffffffff08da05108cc88080081a140c2400800900000051ffffffffffffffff08a82a",
+				"4c1500802100000009010000000100100110922118da0551ffffffffffffffff59ffffffffffffffff08da05108cc88080081a140c2400800900000051ffffffffffffffff08b12a",
+				"221500801e00000009010000000100100110922151ffffffffffffffff59ffffffffffffffff0a0911b801000000000000",
+				"4c1500802100000009010000000100100110922118b80351ffffffffffffffff59ffffffffffffffff08b80310a69f8080081a11a60f00800900000051ffffffffffffffff",
+				"4c1500802100000009010000000100100110922118da0551ffffffffffffffff59ffffffffffffffff08da0510a69f8080081a1ba60f00800900000051ffffffffffffffff08f48a7a180020004800"
+			]
+		}
+	},
+	"incoming": {
+		"cs2_usd": "80150000240200ffffffffffffffffffffffffffffffffef01000000010010019210000001004d6573736167654f626a65637400076f726465726964004d00000000000000077472616e7369640098fdffffffffffff02617070696400da0200000242696c6c696e67546f74616c00010000000808",
+		"cs2_chf": "80150000240200ffffffffffffffffffffffffffffffffef01000000010010019210000001004d6573736167654f626a65637400076f726465726964004d00000000000000077472616e7369640098fdffffffffffff02617070696400da0200000242696c6c696e67546f74616c00010000000808",
+		"cs2_uyu": "80150000240200ffffffffffffffffffffffffffffffffef01000000010010019210000001004d6573736167654f626a65637400076f726465726964004d00000000000000077472616e7369640098fdffffffffffff02617070696400da0200000242696c6c696e67546f74616c00010000000808",
+		"tf2_cny": "80150000240200ffffffffffffffffffffffffffffffffef01000000010010019210000001004d6573736167654f626a65637400076f726465726964004d00000000000000077472616e7369640098fdffffffffffff02617070696400b80100000242696c6c696e67546f74616c00010000000808",
+		"tf2_usd": "80150000240200ffffffffffffffffffffffffffffffffef01000000010010019210000001004d6573736167654f626a65637400076f726465726964004d00000000000000077472616e7369640098fdffffffffffff02617070696400b80100000242696c6c696e67546f74616c00010000000808",
+		"tf2_uyu": "80150000240200ffffffffffffffffffffffffffffffffef01000000010010019210000001004d6573736167654f626a65637400076f726465726964004d00000000000000077472616e7369640098fdffffffffffff02617070696400b80100000242696c6c696e67546f74616c00010000000808"
+	}
+}
