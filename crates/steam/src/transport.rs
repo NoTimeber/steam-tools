@@ -128,7 +128,8 @@ pub async fn connect(server: &str, proxy: Option<&Proxy>) -> Result<(UnAuthentic
     let (closed, stop) = (CancellationToken::new(), CancellationToken::new());
     tokio::spawn(pump(socket, out_queue, in_queue, closed.clone(), stop.clone()));
 
-    let sender = Box::pin(sink::unfold(outgoing, |queue, message: BytesMut| async move {
+    let sender = Box::pin(sink::unfold(outgoing, |queue, mut message: BytesMut| async move {
+        fix_header(&mut message);
         queue.send(message).await.map_err(|_| NetworkError::EOF)?;
         Ok::<_, NetworkError>(queue)
     }));
@@ -137,6 +138,15 @@ pub async fn connect(server: &str, proxy: Option<&Proxy>) -> Result<(UnAuthentic
         .await
         .map_err(|error| ConnectError::Steam(error.to_string()))?;
     Ok((connection, Link { closed, _stop: stop.drop_guard() }))
+}
+
+/// 非 protobuf 消息的头长 36 字节,steam-vent 写成了 32。
+fn fix_header(message: &mut [u8]) {
+    const PROTOBUF: u8 = 0x80;
+    const LENGTH: u8 = 36;
+    if message.len() >= usize::from(LENGTH) && message[3] & PROTOBUF == 0 {
+        message[4] = LENGTH;
+    }
 }
 
 async fn pump<S: Socket>(
@@ -208,6 +218,31 @@ mod tests {
         let proxy =
             Proxy { https: false, host: "127.0.0.1".into(), port, username: "user".into(), password: "p:w".into() };
         (proxy, seen)
+    }
+
+    /// 非 protobuf 的消息头:号码、头长、版本、两个 job、金丝雀、steamid、会话号,后面是正文。
+    #[test]
+    fn plain_messages_have_the_right_header() {
+        use steam_vent::{NetMessageHeader, RawNetMessage};
+        use steam_vent_proto::steammessages_clientserver_login::CMsgClientLogOff;
+
+        let header = NetMessageHeader { session_id: 7, ..NetMessageHeader::default() };
+        let plain = crate::session::Authorize { trans_id: 0x0102_0304_0506_0708 };
+        let mut frame = RawNetMessage::from_message(header.clone(), plain).unwrap().into_bytes();
+        fix_header(&mut frame);
+        let mut wanted = 5505_u32.to_le_bytes().to_vec();
+        wanted.extend([36, 2, 0]);
+        wanted.extend([0xFF; 16]);
+        wanted.push(239);
+        wanted.extend([0; 8]);
+        wanted.extend(7_i32.to_le_bytes());
+        wanted.extend([8, 7, 6, 5, 4, 3, 2, 1, 1, 0, 0, 0]);
+        assert_eq!(frame.as_ref(), wanted);
+
+        let frame = RawNetMessage::from_message(header, CMsgClientLogOff::new()).unwrap().into_bytes();
+        let mut fixed = frame.clone();
+        fix_header(&mut fixed);
+        assert_eq!(fixed, frame, "protobuf 的不能动");
     }
 
     #[tokio::test]

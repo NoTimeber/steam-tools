@@ -57,6 +57,17 @@ pub fn iso(id: i64) -> &'static str {
     find(id).map_or("", |currency| currency.1)
 }
 
+/// ISO 代码 → 钱包币种编号。
+pub fn id(iso: &str) -> Option<i64> {
+    CURRENCIES.iter().find(|currency| currency.1 == iso).map(|currency| currency.0)
+}
+
+/// 最小单位的金额,币种用 ISO 代码;不认识的币种也写上代码。
+pub fn cents(cents: i64, iso: &str) -> String {
+    let amount = cents as f64 / 100.0;
+    if id(iso).is_none() { format!("{amount:.2} {iso}") } else { format(amount, id(iso)) }
+}
+
 /// 从钱包币种推断国家/地区。美元很多国家都用,推不出来。
 pub fn country(id: i64) -> &'static str {
     match iso(id) {
@@ -86,6 +97,7 @@ mod tests {
         assert_eq!(format(5.0, Some(4)), "5.00 CHF");
         assert_eq!(format(5.0, None), "5.00");
         assert_eq!(iso(34), "ARS");
+        assert_eq!((cents(1230, "CNY"), cents(5, "XYZ")), ("¥12.30".to_owned(), "0.05 XYZ".to_owned()));
         assert_eq!((country(23), country(3), country(1), country(999)), ("CN", "EU", "", ""));
     }
 }

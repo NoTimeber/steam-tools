@@ -6,6 +6,7 @@ pub mod inventory;
 pub mod market;
 mod online;
 pub mod pool;
+pub mod purchase;
 pub mod uu;
 
 use std::collections::HashMap;
@@ -31,6 +32,7 @@ use buygame::GameEvent;
 use market::MarketEvent;
 use online::Live;
 use pool::Pool;
+use purchase::PurchaseEvent;
 use uu::UuEvent;
 
 /// 批量登录时账号之间隔多久
@@ -108,6 +110,7 @@ pub enum Event {
     /// 小图地址、图;下载失败是 None
     Icon(String, Option<Bitmap>),
     Market(MarketEvent),
+    Purchase(PurchaseEvent),
     Uu(UuEvent),
     BuyGame(GameEvent),
 }
@@ -166,6 +169,7 @@ pub(crate) struct Shared {
     pool: Pool,
     live: Mutex<HashMap<String, Live>>,
     facts: Mutex<HashMap<String, Facts>>,
+    purchase: Arc<purchase::State>,
     uu: uu::Board,
     sender: Sender<Event>,
     waker: OnceLock<Waker>,
@@ -242,6 +246,7 @@ impl Core {
             pool: Pool::default(),
             live: Mutex::default(),
             facts: Mutex::default(),
+            purchase: Arc::default(),
             uu: uu::Board::default(),
             sender,
             waker: OnceLock::new(),
