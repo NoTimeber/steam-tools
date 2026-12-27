@@ -5,6 +5,7 @@ use cpui::IconName;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Accounts,
+    Library,
     Proxies,
     Inventory,
     Purchase,
@@ -29,8 +30,9 @@ const fn entry(page: Page, label: &'static str, group: &'static str, icon: IconN
     Entry { page, label, group, icon, summary }
 }
 
-pub const PAGES: [Entry; 10] = [
+pub const PAGES: [Entry; 11] = [
     entry(Page::Accounts, "账户管理", "账户", IconName::Users, "导入账号、分组、登录、令牌验证码和手机确认"),
+    entry(Page::Library, "资料库", "账户", IconName::Bookmark, "批量改个人资料用的名称、简介、头像、国家/地区"),
     entry(Page::Proxies, "代理管理", "账户", IconName::Globe, "代理池、代理组和用量统计"),
     entry(Page::Inventory, "库存管理", "账户", IconName::Package, "查看已登录账号的库存和交易冷却"),
     entry(Page::Purchase, "内购任务", "交易", IconName::ShoppingCart, "CS2 / TF2 游戏内商店下单"),

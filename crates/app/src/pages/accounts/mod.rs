@@ -112,6 +112,11 @@ impl AccountsPage {
         self.detail.show_log(log);
     }
 
+    /// 侧边栏的「资料库」;和「设置个人资料」共用一份。
+    pub fn show_library(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
+        self.profile.show_library(ui, cx);
+    }
+
     #[cfg(test)]
     pub fn open_profile(&mut self) -> &mut ProfilePage {
         self.view = View::Profile;

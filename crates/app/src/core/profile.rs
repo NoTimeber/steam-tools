@@ -13,7 +13,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
-use super::{Core, Event, Shared, online, pool};
+use super::{Core, Event, Shared, art, home, online, pool};
 use crate::log::Level;
 
 const AT_ONCE: usize = 2;
@@ -71,6 +71,8 @@ pub enum ProfileEvent {
     Read(String, Result<Look, String>),
     /// 图片位置、小图;打不开是错误
     Thumb(PathBuf, Result<Bitmap, String>),
+    /// 随机画好的头像;中途存不下去时带原因
+    Made(Vec<PathBuf>, Option<String>),
     /// 哪一次、账号键、改到哪了
     Progress(i64, String, State),
 }
@@ -139,6 +141,29 @@ impl Core {
             let work = spawn_blocking(move || square(&read_picture(&file)?, THUMB));
             let thumb = work.await.unwrap_or_else(|_| Err("图片打不开".to_owned()));
             shared.send(Event::Profile(ProfileEvent::Thumb(path, thumb)));
+        });
+    }
+
+    /// 随机画几张头像,存在软件旁边的 avatars 文件夹。
+    pub fn make_avatars(&mut self, count: usize) {
+        let shared = Arc::clone(&self.shared);
+        self.spawn(async move {
+            let work = spawn_blocking(move || {
+                let folder = home().join("avatars");
+                if let Err(error) = std::fs::create_dir_all(&folder) {
+                    return (Vec::new(), Some(format!("头像文件夹建不了：{error}")));
+                }
+                let mut made = Vec::new();
+                for _ in 0..count {
+                    match art::make(&folder, AVATAR) {
+                        Ok(path) => made.push(path),
+                        Err(error) => return (made, Some(error)),
+                    }
+                }
+                (made, None)
+            });
+            let (made, error) = work.await.unwrap_or_else(|_| (Vec::new(), Some("头像没画成".to_owned())));
+            shared.send(Event::Profile(ProfileEvent::Made(made, error)));
         });
     }
 
@@ -389,7 +414,7 @@ pub fn square(image: &Bitmap, size: u32) -> Result<Bitmap, String> {
     Bitmap::from_rgba(size as u32, size as u32, out).filter(|_| size > 0).ok_or_else(|| "图片是空的".to_owned())
 }
 
-fn to_png(image: &Bitmap) -> Result<Vec<u8>, String> {
+pub(super) fn to_png(image: &Bitmap) -> Result<Vec<u8>, String> {
     ClipboardImage::from_bitmap(image).map(|image| image.png().to_vec()).ok_or_else(|| "图片处理失败".to_owned())
 }
 

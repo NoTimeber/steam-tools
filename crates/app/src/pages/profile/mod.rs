@@ -4,6 +4,7 @@
 mod library;
 mod plan;
 mod preview;
+mod shelf;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ use crate::log::Level;
 use library::ListForm;
 use plan::{AVATAR, COUNTRY, Fill, LABELS, NAME, SUMMARY, Same};
 use preview::EditForm;
+use shelf::Shelf;
 
 const PICTURES: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
 const CONFIRM: &str = "profile-start";
@@ -69,6 +71,11 @@ pub struct ProfilePage {
     fills: [Fill; 4],
     same: Same,
     library: ProfileLibrary,
+    /// 资料库读出来没有;`None` 是还没读,没读出来时不能存,免得盖掉原来的
+    loaded: Option<bool>,
+    shelf: Shelf,
+    /// 一次随机生成几张头像
+    make_count: u32,
     list: ListForm,
     thumbs: Thumbs,
     lines: Vec<Line>,
@@ -94,6 +101,9 @@ impl Default for ProfilePage {
             fills,
             same: Same::default(),
             library: ProfileLibrary::default(),
+            loaded: None,
+            shelf: Shelf::default(),
+            make_count: 50,
             list: ListForm::default(),
             thumbs: Thumbs::new(),
             lines: Vec::new(),
@@ -119,11 +129,15 @@ fn country_options() -> Vec<(String, String)> {
 fn thumb(ui: &mut Ui<'_>, bitmap: Option<&Bitmap>, size: f32, tip: &str) {
     let border = ui.theme().border_strong;
     let frame = ui.row().w(size).h(size).items_center().justify_center();
-    let (_, response) = frame.children_with_response(|ui| match bitmap {
+    let picture = |ui: &mut Ui<'_>| match bitmap {
         Some(bitmap) => drop(ui.image(bitmap).size(size, size)),
         None => drop(ui.icon(IconName::Image).text_color(border)),
-    });
-    if !tip.is_empty() {
+    };
+    // 没有说明的不接鼠标,点击才归外面那层
+    if tip.is_empty() {
+        frame.children(picture);
+    } else {
+        let (_, response) = frame.children_with_response(picture);
         ui.tooltip(&response, tip);
     }
 }
@@ -142,14 +156,19 @@ impl ProfilePage {
         self.run = 0;
         self.names = names;
         self.look_for_backups(cx);
+        self.load_library(ui, cx);
+        let paths = self.library.avatars.iter().take(library::SHOWN).cloned().collect();
+        self.need_thumbs(cx, paths);
+    }
+
+    fn load_library(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
         let library = cx.core.store().profile_library();
+        self.loaded = Some(library.is_ok());
         match library {
             Ok(library) => self.library = library,
             Err(error) => cx.failed(ui, format!("资料库读不出来：{error}")),
         }
         self.fit_starts();
-        let paths = self.library.avatars.iter().take(library::SHOWN).cloned().collect();
-        self.need_thumbs(cx, paths);
     }
 
     fn look_for_backups(&mut self, cx: &Cx<'_>) {
@@ -179,11 +198,21 @@ impl ProfilePage {
         }
     }
 
-    fn save_library(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
-        let saved = cx.core.store().set_profile_library(&self.library);
-        if let Err(error) = saved {
-            cx.failed(ui, format!("资料库没存上：{error}"));
+    fn write_library(&self, cx: &Cx<'_>) -> Result<(), String> {
+        if self.loaded == Some(false) {
+            return Err("资料库没存：原来的内容读不出来，存了会盖掉".to_owned());
         }
+        let saved = cx.core.store().set_profile_library(&self.library);
+        saved.map_err(|error| format!("资料库没存上：{error}"))
+    }
+
+    /// 返回存上没有,没存上会提示。
+    fn save_library(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) -> bool {
+        let saved = self.write_library(cx);
+        if let Err(error) = &saved {
+            cx.failed(ui, error);
+        }
+        saved.is_ok()
     }
 
     pub fn handle(&mut self, event: ProfileEvent, cx: &mut Cx<'_>) {
@@ -196,6 +225,7 @@ impl ProfilePage {
                 }
             }
             ProfileEvent::Thumb(path, result) => drop(self.thumbs.insert(path, Some(result))),
+            ProfileEvent::Made(made, error) => self.made(made, error, cx),
             ProfileEvent::Progress(run, key, state) => {
                 if run == self.run {
                     self.progress(&key, state, cx);
@@ -436,6 +466,7 @@ impl ProfilePage {
     pub fn put_sample(&mut self, names: &[&str]) {
         self.names = names.iter().map(|name| (*name).to_owned()).collect();
         self.restorable = vec![self.names[0].clone()];
+        self.loaded = Some(true);
         self.library = ProfileLibrary {
             names: ["星河", "CloudNine", "夜航船", "Foxglove", "北纬三十度"].map(str::to_owned).into(),
             summaries: vec!["你好\n欢迎加好友".into(), "只收 CS2 皮肤，报价秒回".into()],

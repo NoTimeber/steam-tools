@@ -214,7 +214,14 @@ impl ToolApp {
         }
         if matches!(
             self.page,
-            Page::Accounts | Page::Proxies | Page::Inventory | Page::Market | Page::Purchase | Page::Uu | Page::BuyGame
+            Page::Accounts
+                | Page::Library
+                | Page::Proxies
+                | Page::Inventory
+                | Page::Market
+                | Page::Purchase
+                | Page::Uu
+                | Page::BuyGame
         ) {
             if let Some(error) = &self.broken {
                 ui.column().fill().p(24).gap(16).children(|ui| {
@@ -229,6 +236,7 @@ impl ToolApp {
             let mut cx = Cx { core, data, statuses, gcs, log };
             match page {
                 Page::Accounts => accounts.show(ui, &mut cx),
+                Page::Library => accounts.show_library(ui, &mut cx),
                 Page::Inventory => inventory.show(ui, &mut cx),
                 Page::Market => market.show(ui, &mut cx),
                 Page::Purchase => purchase.show(ui, &mut cx),
@@ -1184,6 +1192,65 @@ mod tests {
         let (run, names, _) = window.app.accounts.open_profile().plan();
         assert_eq!((run, &names[..]), (0, &[Some("原名".to_owned())][..]), "先预览,不直接还原");
         window.shot("profile-restore");
+    }
+
+    /// 侧边栏的资料库:四项都能看,删之前要确认,删完「设置个人资料」用的是新的。
+    #[test]
+    fn library_page_lists_and_removes() {
+        let (light, dark) = theme::themes();
+        for (theme, size, look) in [(light, (1300.0, 820.0), "light"), (dark, (860.0, 560.0), "small")] {
+            let mut window = with_profile(theme, size);
+            window.app.page = Page::Library;
+            let mut seen = Vec::new();
+            for (field, name) in ["names", "avatars", "summaries", "countries"].into_iter().enumerate() {
+                window.app.accounts.open_profile().show_field(field);
+                window.settle();
+                seen.push(window.shot(&format!("library-{name}-{look}")));
+            }
+            seen.dedup();
+            assert_eq!(seen.len(), 4);
+        }
+        let mut window = with_profile(theme::themes().0, (1300.0, 820.0));
+        window.app.accounts.open_profile().use_all();
+        window.settle();
+        // 「设置个人资料」里点一张头像,也是从资料库拿掉
+        window.click(269.0, 452.0);
+        assert_eq!(window.app.accounts.open_profile().stock()[1], 3);
+        window.app.core.make_avatars(2);
+        window.wait(|app| app.core.store().profile_library().unwrap().avatars.len() == 5);
+        for path in &window.app.core.store().profile_library().unwrap().avatars[3..] {
+            std::fs::remove_file(path).unwrap();
+        }
+        let mut window = with_profile(theme::themes().0, (1300.0, 820.0));
+        window.app.page = Page::Library;
+        window.settle();
+        // 第一行的删除,要确认才删
+        window.click(1251.0, 218.0);
+        window.shot("library-remove");
+        assert_eq!(window.app.accounts.open_profile().stock()[0], 5);
+        window.press(cpui::Key::Escape);
+        assert_eq!(window.app.accounts.open_profile().stock()[0], 5);
+        window.click(1251.0, 218.0);
+        window.click(811.0, 441.0);
+        assert_eq!(window.app.accounts.open_profile().stock()[0], 4);
+        assert_eq!(window.app.core.store().profile_library().unwrap().names.len(), 4, "存下来了");
+        window.app.accounts.open_profile().show_field(1);
+        window.settle();
+        let plain = window.shot("library-picked");
+        window.click(380.0, 200.0);
+        // 右边的「删除所选」,只删选中的那张
+        assert!(plain != window.shot("library-picked"));
+        window.click(1220.0, 132.0);
+        window.click(811.0, 441.0);
+        assert_eq!(window.app.accounts.open_profile().stock()[1], 3);
+        window.click(1220.0, 40.0);
+        window.shot("library-make");
+        window.press(cpui::Key::Escape);
+        let made = crate::core::profile::ProfileEvent::Made(vec!["C:/头像/5.png".into()], Some("磁盘满了".into()));
+        window.app.handle(Event::Profile(made));
+        window.settle();
+        window.shot("library-made");
+        assert_eq!(window.app.core.store().profile_library().unwrap().avatars.len(), 4);
     }
 
     #[test]

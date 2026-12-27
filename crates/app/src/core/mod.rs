@@ -1,5 +1,6 @@
 //! 界面背后的部分:数据、账号的登录任务、代理、手机确认。网络操作在 tokio 里跑,结果经通道送回界面。
 
+mod art;
 pub mod buygame;
 mod history;
 pub mod inventory;

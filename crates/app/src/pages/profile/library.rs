@@ -6,6 +6,7 @@ use cpui::{FileDialog, IconName, Ui};
 use steam::profile::countries;
 
 use super::plan::{self, AVATAR, COUNTRY, LABELS, NAME, SUMMARY};
+use super::shelf::unit;
 use super::{Cx, PICTURES, ProfilePage, file_name, thumb};
 use crate::pages::{natural, pressable, read_text};
 
@@ -71,8 +72,9 @@ impl ProfilePage {
             }
         }
         let added = self.library.avatars.len() - before;
-        self.save_library(ui, cx);
-        ui.toast(format_args!("资料库加了 {added} 张头像")).success();
+        if self.save_library(ui, cx) {
+            ui.toast(format_args!("资料库加了 {added} 张头像")).success();
+        }
         self.show_avatars(cx);
     }
 
@@ -87,8 +89,7 @@ impl ProfilePage {
         let wanted = self.names.len();
         let roomy = ui.window_size().0 >= 1000.0;
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            let unit = if field == AVATAR { "张" } else { "个" };
-            ui.text(format_args!("资料库有 {stock} {unit}{}", LABELS[field]));
+            ui.text(format_args!("资料库有 {stock} {}{}", unit(field), LABELS[field]));
             match field {
                 NAME | SUMMARY => {
                     if ui.button("编辑列表…").icon(IconName::Edit).small().outline().clicked() {
@@ -96,16 +97,11 @@ impl ProfilePage {
                     }
                 }
                 AVATAR => {
-                    if ui.button("选文件夹…").icon(IconName::FolderOpen).small().outline().clicked() {
-                        ui.show_file_dialog(FOLDER, FileDialog::open_folder().title("选放头像的文件夹"));
-                    }
-                    if ui.button("选图片…").icon(IconName::Image).small().outline().clicked() {
-                        let dialog = FileDialog::open_files().title("选头像图片，可以多选");
-                        ui.show_file_dialog(FILES, dialog.filter("图片", &PICTURES));
-                    }
+                    self.picture_buttons(ui, true);
                     if stock > 0 && ui.button("清空").small().ghost().tooltip("只从资料库拿掉，不删文件").clicked()
                     {
-                        self.library.avatars.clear();
+                        let all = self.library.avatars.iter().map(|path| path.to_string_lossy().into_owned());
+                        self.take_out(AVATAR, &all.collect());
                         self.save_library(ui, cx);
                     }
                 }
@@ -139,9 +135,23 @@ impl ProfilePage {
         }
         if stock > 0 && stock < wanted {
             let color = ui.theme().warning;
-            let unit = if field == AVATAR { "张" } else { "个" };
-            let text = format!("选了 {wanted} 个账号，只有 {stock} {unit}{}，用完一遍后会重复", LABELS[field]);
+            let text = format!("选了 {wanted} 个账号，只有 {stock} {}{}，用完一遍后会重复", unit(field), LABELS[field]);
             ui.text(text).text_sm().text_color(color);
+        }
+    }
+
+    /// 加头像的两个按钮。
+    pub(super) fn picture_buttons(&mut self, ui: &mut Ui<'_>, small: bool) {
+        let button = |ui: &mut Ui<'_>, label: &str, icon| {
+            let button = ui.button(label).icon(icon).outline();
+            if small { button.small().clicked() } else { button.clicked() }
+        };
+        if button(ui, "选文件夹…", IconName::FolderOpen) {
+            ui.show_file_dialog(FOLDER, FileDialog::open_folder().title("选放头像的文件夹"));
+        }
+        if button(ui, "选图片…", IconName::Image) {
+            let dialog = FileDialog::open_files().title("选头像图片，可以多选");
+            ui.show_file_dialog(FILES, dialog.filter("图片", &PICTURES));
         }
     }
 
@@ -193,13 +203,13 @@ impl ProfilePage {
             ui.text(format_args!("还有 {} 张没显示", self.library.avatars.len() - SHOWN)).text_sm().muted();
         }
         if let Some(path) = removed {
-            self.library.avatars.retain(|known| *known != path);
+            self.take_out(AVATAR, &[path.to_string_lossy().into_owned()].into());
             self.save_library(ui, cx);
             self.show_avatars(cx);
         }
     }
 
-    fn open_list(&mut self, ui: &mut Ui<'_>, summaries: bool) {
+    pub(super) fn open_list(&mut self, ui: &mut Ui<'_>, summaries: bool) {
         let text =
             if summaries { plan::summaries_text(&self.library.summaries) } else { self.library.names.join("\n") };
         self.list = ListForm { summaries, text };
