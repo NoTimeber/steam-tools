@@ -12,6 +12,7 @@ use steam::gc::Game;
 use store::{ExportRow, accounts_to_csv};
 
 use super::Cx;
+use super::profile::ProfilePage;
 use crate::core::{Event, Row, Status};
 use crate::money;
 use detail::DetailView;
@@ -35,6 +36,8 @@ enum View {
     Group(String),
     /// 正在看的账号键
     Account(String),
+    /// 批量设置个人资料
+    Profile,
 }
 
 /// 页面上点的操作,画完再做。
@@ -49,6 +52,7 @@ enum Act {
     NewGroup(Vec<String>),
     RemoveGroup(String),
     Proxy(Vec<String>),
+    Profile(Vec<String>),
     History(String),
     Remove(Vec<String>),
     Copy(String, String),
@@ -72,6 +76,7 @@ pub struct AccountsPage {
     removing_group: String,
     confirming: Confirming,
     proxy_form: ProxyForm,
+    profile: ProfilePage,
 }
 
 impl AccountsPage {
@@ -79,6 +84,7 @@ impl AccountsPage {
     pub fn handle(&mut self, event: Event, cx: &mut Cx<'_>) {
         match event {
             Event::Confirmations(..) | Event::Responded(..) => self.confirming.handle(event, cx),
+            Event::Profile(event) => self.profile.handle(event, cx),
             Event::HistoryPage(key, entries) => self.history.page(key, entries),
             Event::HistoryDone(key, result) => self.history.done(&key, result, cx),
             _ => {}
@@ -104,6 +110,12 @@ impl AccountsPage {
     pub fn open_account(&mut self, key: &str, log: bool) {
         self.view = View::Account(key.to_owned());
         self.detail.show_log(log);
+    }
+
+    #[cfg(test)]
+    pub fn open_profile(&mut self) -> &mut ProfilePage {
+        self.view = View::Profile;
+        &mut self.profile
     }
 
     #[cfg(test)]
@@ -142,6 +154,7 @@ impl AccountsPage {
                 View::Groups => self.groups.list(ui, cx, &mut act),
                 View::Group(id) => self.groups.editor(ui, cx, id, &mut act),
                 View::Account(key) => self.detail.show(ui, cx, key, &mut act),
+                View::Profile => self.profile.show(ui, cx),
             }
         });
         self.files(ui, cx);
@@ -180,6 +193,7 @@ impl AccountsPage {
                             path.item(&group);
                             path.current("编辑");
                         }
+                        View::Profile => drop(path.current("设置个人资料")),
                         View::Accounts => {}
                     }
                 });
@@ -188,6 +202,7 @@ impl AccountsPage {
                     View::Groups => ui.title("账户分组"),
                     View::Group(_) => ui.title(format_args!("编辑 {group}")),
                     View::Account(_) => ui.title(&account.name),
+                    View::Profile => ui.title("设置个人资料"),
                 };
             });
             ui.spacer();
@@ -204,6 +219,7 @@ impl AccountsPage {
                     }
                 }
                 View::Account(key) => account_buttons(ui, &account, cx.status(key), act),
+                View::Profile => {}
             }
         });
     }
@@ -297,6 +313,14 @@ impl AccountsPage {
                 self.proxy_form = ProxyForm::of(cx, names);
                 ui.open_dialog("account-proxy");
             }
+            Act::Profile(names) => {
+                if self.profile.running() {
+                    ui.toast("上一批还没改完，先看它的进度").warning();
+                } else {
+                    self.profile.open(ui, cx, names);
+                }
+                self.go(ui, cx, View::Profile);
+            }
             Act::History(name) => self.history.open(ui, cx, &name),
             Act::Remove(names) => {
                 self.removing = names;
@@ -349,6 +373,10 @@ fn account_buttons(ui: &mut Ui<'_>, row: &Row, status: &Status, act: &mut Option
     }
     if ui.button("消费记录").icon(IconName::Receipt).outline().clicked() {
         *act = Some(Act::History(row.name.clone()));
+    }
+    if ui.button("个人资料").icon(IconName::User).outline().tooltip("改 Steam 名称、头像、简介、国家/地区").clicked()
+    {
+        *act = Some(Act::Profile(vec![row.name.clone()]));
     }
     if ui.button("代理").icon(IconName::Globe).outline().clicked() {
         *act = Some(Act::Proxy(vec![row.name.clone()]));

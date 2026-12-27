@@ -222,6 +222,7 @@ impl Store {
                 for table in ["accounts", "mafiles", "account_group_members", "steam_login_intents"] {
                     self.db.execute(&format!("DELETE FROM {table} WHERE account_key = ?"), [&key])?;
                 }
+                self.db.execute("DELETE FROM settings WHERE key = ?", [crate::profile::backup_key(&key)])?;
                 self.remove_session(name)?;
                 proxies.accounts.remove(&key);
             }

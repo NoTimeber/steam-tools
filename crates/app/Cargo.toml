@@ -6,7 +6,7 @@ publish.workspace = true
 
 [dependencies]
 # CPUI 还在快速变化,锁定确切版本
-cpui = "=0.4.3"
+cpui = { version = "=0.4.3", features = ["jpeg", "webp"] }
 steam = { path = "../steam" }
 store = { path = "../store" }
 uu = { path = "../uu" }
@@ -19,7 +19,8 @@ tokio-util = "0.7"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [dev-dependencies]
-tokio = { version = "1.47", features = ["test-util"] }
+tokio = { version = "1.47", features = ["test-util", "net", "io-util"] }
+url = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

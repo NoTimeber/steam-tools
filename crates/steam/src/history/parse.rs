@@ -156,7 +156,7 @@ fn class_of(attributes: &str) -> &str {
     rest[1..].split(quote).next().unwrap_or_default()
 }
 
-fn decode(text: &str) -> String {
+pub(crate) fn decode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('&') {

@@ -167,7 +167,8 @@ impl ToolApp {
                 let Self { core, data, statuses, gcs, log, inventory, .. } = self;
                 inventory.handle(event, &mut Cx { core, data, statuses, gcs, log });
             }
-            event @ (Event::Confirmations(..)
+            event @ (Event::Profile(..)
+            | Event::Confirmations(..)
             | Event::Responded(..)
             | Event::HistoryPage(..)
             | Event::HistoryDone(..)) => {
@@ -1070,6 +1071,119 @@ mod tests {
         window.click(CONFIRM.0, CONFIRM.1);
         assert_eq!(window.app.purchase.task_count(), 1, "没核实不能再买");
         assert!(window.app.purchase.in_cart() > 0, "购物车还在");
+    }
+
+    fn with_profile(theme: Theme, size: (f32, f32)) -> Window {
+        let mut app = sample();
+        let names = ["demo_user01", "demo_user02", "demo_user03", "demo_user04", "demo_user05", "demo_user06"];
+        app.accounts.open_profile().put_sample(&names);
+        Window::sized(app, theme, size)
+    }
+
+    fn put_old_profiles(window: &mut Window) {
+        use crate::core::profile::Look;
+
+        let page = window.app.accounts.open_profile();
+        let gray = cpui::Bitmap::from_rgba(64, 64, [120_u8, 120, 120, 255].repeat(64 * 64)).unwrap();
+        let look = |name: &str, summary: &str, blank| Look {
+            name: name.into(),
+            summary: summary.into(),
+            country: "RU".into(),
+            avatar: Some(gray.clone()),
+            blank,
+        };
+        page.put_old("demo_user01", Ok(look("老名字", "以前的简介", false)));
+        page.put_old("demo_user02", Ok(look("一个特别特别长的名字用来看看会不会挤坏", "", false)));
+        page.put_old("demo_user03", Err("网页登录已失效，请重新登录这个账号".into()));
+        page.put_old("demo_user04", Ok(look("", "", true)));
+        window.settle();
+    }
+
+    #[test]
+    fn profiles_are_filled_and_previewed() {
+        let (light, dark) = theme::themes();
+        for (theme, size, look) in [(light, (1300.0, 820.0), "light"), (dark, (860.0, 560.0), "small")] {
+            let mut window = with_profile(theme, size);
+            window.app.accounts.open_profile().use_all();
+            window.settle();
+            let library = window.shot(&format!("profile-library-{look}"));
+            window.app.accounts.open_profile().fill_same();
+            window.settle();
+            assert!(library != window.shot(&format!("profile-same-{look}")));
+            let mut window = with_profile(theme, size);
+            window.app.accounts.open_profile().use_all();
+            window.click(size.0 - 60.0, PREVIEW_Y);
+            put_old_profiles(&mut window);
+            window.shot(&format!("profile-preview-{look}"));
+            let (run, names, _) = window.app.accounts.open_profile().plan();
+            let names: Vec<&str> = names.iter().filter_map(Option::as_deref).collect();
+            assert_eq!(
+                (run, &names[..]),
+                (0, &["夜航船", "Foxglove", "北纬三十度", "星河", "CloudNine", "夜航船"][..])
+            );
+        }
+    }
+
+    const PREVIEW_Y: f32 = 162.0;
+
+    /// 要先确认才开始;测试里的账号没登录过,都会说明原因,能重试,单个也能调整。
+    #[test]
+    fn profiles_are_changed_only_after_a_yes() {
+        use crate::core::profile::State;
+
+        let size = (1300.0, 820.0);
+        let mut window = with_profile(theme::themes().0, size);
+        window.app.accounts.open_profile().use_all();
+        window.app.accounts.open_profile().fill_same();
+        window.settle();
+        window.click(size.0 - 60.0, PREVIEW_Y);
+        put_old_profiles(&mut window);
+        let plain = window.shot("profile-ready")[5];
+        // 第一行的「单独调整」
+        window.click(1214.0, 259.0);
+        assert!(plain != window.shot("profile-edit")[5]);
+        window.press(cpui::Key::Escape);
+        window.click(size.0 - 76.0, PREVIEW_Y);
+        assert!(plain != window.shot("profile-confirm")[5]);
+        window.press(cpui::Key::Escape);
+        assert_eq!(window.app.accounts.open_profile().plan().0, 0, "没确认不能开始");
+        window.click(size.0 - 76.0, PREVIEW_Y);
+        window.click(798.0, 463.0);
+        window.shot("profile-running");
+        let (run, names, states) = window.app.accounts.open_profile().plan();
+        assert!(run > 0 && states.iter().all(|state| *state != State::Waiting));
+        assert_eq!(names[0].as_deref(), Some("Lucky01"));
+        for at in 1..=6 {
+            let state = if at == 2 { State::Failed("网页登录已失效".into()) } else { State::Done };
+            let event = crate::core::profile::ProfileEvent::Progress(run, format!("demo_user{at:02}"), state);
+            window.app.handle(Event::Profile(event));
+        }
+        window.settle();
+        window.shot("profile-finished");
+        window.click(size.0 - 90.0, PREVIEW_Y);
+        let (again, _, states) = window.app.accounts.open_profile().plan();
+        assert_eq!(again, run, "重试沿用原来的编号");
+        assert!(states[0] == State::Done && states[1] != State::Done);
+        window.shot("profile-retry");
+    }
+
+    #[test]
+    fn profile_button_and_library_dialog_open() {
+        let mut window = Window::new(sample(), theme::themes().0);
+        window.click(254.0, 386.0);
+        window.shot("profile-button");
+        let mut window = with_profile(theme::themes().0, (1300.0, 820.0));
+        window.click(418.0, 254.0);
+        window.type_text("新名字\n");
+        window.shot("profile-names");
+        let mut window = with_profile(theme::themes().0, (1300.0, 820.0));
+        assert_eq!(window.app.accounts.open_profile().next(), [2, 0, 0, 0]);
+        let backup = store::ProfileBackup { run: 1, name: Some("原名".into()), ..Default::default() };
+        window.app.core.store().save_profile_backup("demo_user01", backup).unwrap();
+        window.click(1105.0, PREVIEW_Y);
+        let (run, names, _) = window.app.accounts.open_profile().plan();
+        assert_eq!((run, &names[..]), (0, &[Some("原名".to_owned())][..]), "先预览,不直接还原");
+        window.shot("profile-restore");
     }
 
     #[test]

@@ -5,6 +5,7 @@ pub mod buygame;
 pub mod inventory;
 pub mod list;
 pub mod market;
+pub mod profile;
 pub mod proxies;
 pub mod purchase;
 pub mod stock;

@@ -266,7 +266,7 @@ impl Shared {
     }
 
     /// 让在线账号换新的网页 cookie,等到真的换了。
-    async fn fresh_login(&self, name: &str, old: &str) -> bool {
+    pub(super) async fn fresh_login(&self, name: &str, old: &str) -> bool {
         if !online::refresh_web(self, name) {
             return false;
         }

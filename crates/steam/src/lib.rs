@@ -11,6 +11,7 @@ pub mod kv;
 pub mod lzma;
 pub mod market;
 pub mod offer;
+pub mod profile;
 pub mod rates;
 pub mod session;
 pub mod shop;

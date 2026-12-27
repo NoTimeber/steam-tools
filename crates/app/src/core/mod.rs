@@ -6,6 +6,7 @@ pub mod inventory;
 pub mod market;
 mod online;
 pub mod pool;
+pub mod profile;
 pub mod purchase;
 pub mod uu;
 
@@ -32,6 +33,7 @@ use buygame::GameEvent;
 use market::MarketEvent;
 use online::Live;
 use pool::Pool;
+use profile::ProfileEvent;
 use purchase::PurchaseEvent;
 use uu::UuEvent;
 
@@ -113,6 +115,7 @@ pub enum Event {
     Purchase(PurchaseEvent),
     Uu(UuEvent),
     BuyGame(GameEvent),
+    Profile(ProfileEvent),
 }
 
 /// 名单里的一行,不带密码。

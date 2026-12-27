@@ -339,6 +339,8 @@ impl AccountTable {
     }
 
     fn toolbar(&mut self, ui: &mut Ui<'_>, cx: &Cx<'_>, act: &mut Option<Act>) {
+        // 勾了账号时左边按钮多,窄窗口把搜索框让一让
+        let roomy = self.picked.is_empty() || ui.window_size().0 >= 1280.0;
         ui.row().w_fill().gap(6).items_center().children(|ui| {
             if self.picked.is_empty() {
                 self.seq_pick(ui, cx);
@@ -347,7 +349,7 @@ impl AccountTable {
             }
             ui.spacer();
             let search = ui.text_input(&mut self.search).placeholder("请输入关键词").icon(IconName::Search);
-            search.clearable().small().w(200);
+            search.clearable().small().w(if roomy { 200 } else { 130 });
             self.filter_form(ui, cx);
             self.column_form(ui, cx);
         });
@@ -402,6 +404,10 @@ impl AccountTable {
         }
         let group = ui.button("移到分组").icon(IconName::Folder).small().outline().response();
         ui.dropdown_menu(&group).children(|ui| move_menu(ui, cx, &names, None, act));
+        let profile = ui.button("个人资料").icon(IconName::User).small().outline();
+        if profile.tooltip("批量改 Steam 名称、头像、简介、国家/地区").clicked() {
+            *act = Some(Act::Profile(names.clone()));
+        }
         if ui.button("代理").icon(IconName::Globe).small().outline().clicked() {
             *act = Some(Act::Proxy(names.clone()));
         }

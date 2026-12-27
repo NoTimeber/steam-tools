@@ -3,7 +3,7 @@
 //! 第一页是整页 HTML,脚本里的 `g_historyCursor` 是下一页的游标;之后每页 POST 一次,返回 `{html, cursor}`。
 //! 都没有文档,写法照网页版;Steam 改版时要跟着改。
 
-mod parse;
+pub(crate) mod parse;
 
 use std::time::Duration;
 
