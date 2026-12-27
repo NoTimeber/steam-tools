@@ -76,6 +76,8 @@ pub struct ProfilePage {
     shelf: Shelf,
     /// 一次随机生成几张头像
     make_count: u32,
+    /// 随机生成英文的,否则中文
+    make_english: bool,
     list: ListForm,
     thumbs: Thumbs,
     lines: Vec<Line>,
@@ -104,6 +106,7 @@ impl Default for ProfilePage {
             loaded: None,
             shelf: Shelf::default(),
             make_count: 50,
+            make_english: false,
             list: ListForm::default(),
             thumbs: Thumbs::new(),
             lines: Vec::new(),

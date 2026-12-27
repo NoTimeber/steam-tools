@@ -154,8 +154,8 @@ impl ProfilePage {
         let mut go = false;
         ui.dialog(MAKE).title(format_args!("随机生成{}", LABELS[field])).children(|ui| {
             ui.text(match field {
-                NAME => "英文名称，有短词、自造词、带数字的等等，不和资料库里的重复。",
-                SUMMARY => "英文短简介，不和资料库里的重复。",
+                NAME => "有短词、短句、带数字的等等，不和资料库里的重复。",
+                SUMMARY => "一句话的短简介，不和资料库里的重复。",
                 _ => "软件在本机画图案头像，不联网，每张都不一样。",
             })
             .muted();
@@ -163,6 +163,12 @@ impl ProfilePage {
                 ui.text("生成");
                 ui.number_input(&mut self.make_count, 1..=500).w(100);
                 ui.text(unit(field));
+                if field != AVATAR {
+                    ui.segmented(&mut self.make_english).children(|ways| {
+                        ways.item(false, "中文");
+                        ways.item(true, "英文");
+                    });
+                }
             });
             if field == AVATAR {
                 ui.text("图片存在软件旁边的 avatars 文件夹，用到时才读，别删掉。").text_sm().muted();
@@ -189,14 +195,14 @@ impl ProfilePage {
 
     /// 随机取名称或简介,加在最后。
     fn make_lines(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
-        let (field, count) = (self.shelf.field, self.make_count as usize);
+        let (field, count, english) = (self.shelf.field, self.make_count as usize, self.make_english);
         let (list, made) = if field == SUMMARY {
             let list = &mut self.library.summaries;
-            let made = names::summaries(count, list);
+            let made = names::summaries(count, list, english);
             (list, made)
         } else {
             let list = &mut self.library.names;
-            let made = names::names(count, list);
+            let made = names::names(count, list, english);
             (list, made)
         };
         match made {

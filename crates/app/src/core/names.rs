@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use super::art::Dice;
+use super::names_zh;
 
 const WORDS: &str = "drift haze mute vex lurk numb void moth fern echo dusk silk ash rust mint lime onyx husk wisp fade \
     glint murk slate sage cinder ember frost hollow marsh quill raven sable thorn umber viper wren yarn zinc bleak \
@@ -84,14 +85,14 @@ fn capital(word: &str) -> String {
     letters.next().map(|first| first.to_ascii_uppercase().to_string() + letters.as_str()).unwrap_or_default()
 }
 
-struct Maker {
-    dice: Dice,
+pub(super) struct Maker {
+    pub(super) dice: Dice,
     words: Vec<&'static str>,
     names: Vec<&'static str>,
 }
 
 impl Maker {
-    fn pick(&mut self, from: &[&'static str]) -> &'static str {
+    pub(super) fn pick(&mut self, from: &[&'static str]) -> &'static str {
         from[self.dice.below(from.len())]
     }
 
@@ -99,7 +100,7 @@ impl Maker {
         self.words[self.dice.below(self.words.len())]
     }
 
-    fn chance(&mut self, percent: usize) -> bool {
+    pub(super) fn chance(&mut self, percent: usize) -> bool {
         self.dice.below(100) < percent
     }
 
@@ -127,7 +128,7 @@ impl Maker {
     }
 
     /// 出生年份、随手两三位数。88 有别的意思,不用。
-    fn number(&mut self) -> String {
+    pub(super) fn number(&mut self) -> String {
         let number = match self.dice.below(10) {
             0..=2 => format!("{:02}", self.dice.below(13)),
             3 | 4 => (1994 + self.dice.below(16)).to_string(),
@@ -274,23 +275,26 @@ fn maker(dice: Dice) -> Maker {
     Maker { dice, words: list(WORDS), names: list(NAMES) }
 }
 
-fn names_from(dice: Dice, count: usize, known: &[String]) -> Vec<String> {
+fn names_from(dice: Dice, count: usize, known: &[String], english: bool) -> Vec<String> {
     gather(&mut maker(dice), count, known, |maker| {
         loop {
-            let name = maker.name();
-            if (3..=20).contains(&name.len()) && allowed(&name) {
+            let name = if english { maker.name() } else { names_zh::name(maker) };
+            let fits = !english || (3..=20).contains(&name.len());
+            if fits && allowed(&name) && names_zh::allowed(&name) {
                 return name;
             }
         }
     })
 }
 
-pub fn names(count: usize, known: &[String]) -> Result<Vec<String>, String> {
-    Ok(names_from(Dice::new()?, count, known))
+/// 默认取中文的,`english` 是英文的。
+pub fn names(count: usize, known: &[String], english: bool) -> Result<Vec<String>, String> {
+    Ok(names_from(Dice::new()?, count, known, english))
 }
 
-pub fn summaries(count: usize, known: &[String]) -> Result<Vec<String>, String> {
-    Ok(gather(&mut maker(Dice::new()?), count, known, Maker::summary))
+pub fn summaries(count: usize, known: &[String], english: bool) -> Result<Vec<String>, String> {
+    let make = if english { Maker::summary } else { names_zh::summary };
+    Ok(gather(&mut maker(Dice::new()?), count, known, make))
 }
 
 #[cfg(test)]
@@ -299,9 +303,9 @@ mod tests {
 
     #[test]
     fn names_are_mixed_and_never_repeat() {
-        let first = names_from(Dice(7), 500, &[]);
+        let first = names_from(Dice(7), 500, &[], true);
 
-        let more = names_from(Dice(7), 500, &first);
+        let more = names_from(Dice(7), 500, &first, true);
         let all: HashSet<String> = first.iter().chain(&more).map(|name| name.to_lowercase()).collect();
         assert_eq!(all.len(), 1000);
         let share = |test: fn(&&String) -> bool| first.iter().filter(test).count() / 5;
@@ -319,9 +323,25 @@ mod tests {
     }
 
     #[test]
+    fn chinese_names_are_mixed_and_never_repeat() {
+        let first = names_from(Dice(11), 500, &[], false);
+        let more = names_from(Dice(11), 500, &first, false);
+        let all: HashSet<String> = first.iter().chain(&more).map(|name| name.to_lowercase()).collect();
+        assert_eq!(all.len(), 1000);
+        assert!(all.iter().all(|name| (1..=12).contains(&name.chars().count())), "{all:?}");
+        let short = first.iter().filter(|name| name.chars().count() <= 3).count();
+        assert!((100..350).contains(&short), "长短要有不同:{short}");
+        for name in ["茄子", "小米_", "steam客服", "陈泽07"] {
+            assert!(!(allowed(name) && names_zh::allowed(name)), "{name}");
+        }
+    }
+
+    #[test]
     fn summaries_do_not_repeat() {
-        let made = gather(&mut maker(Dice(3)), 500, &[], Maker::summary);
-        assert_eq!(made.len(), 500);
-        assert!(made.iter().all(|text| text.len() < 100), "{made:?}");
+        for make in [Maker::summary, names_zh::summary] {
+            let made = gather(&mut maker(Dice(3)), 500, &[], make);
+            assert_eq!(made.len(), 500);
+            assert!(made.iter().all(|text| text.len() < 100), "{made:?}");
+        }
     }
 }

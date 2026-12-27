@@ -6,6 +6,7 @@ mod history;
 pub mod inventory;
 pub mod market;
 pub mod names;
+mod names_zh;
 mod online;
 pub mod pool;
 pub mod profile;
