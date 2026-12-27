@@ -4184,6 +4184,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
+name = "uu"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "base64 0.22.1",
+ "flate2",
+ "getrandom 0.3.4",
+ "rand_core 0.6.4",
+ "reqwest",
+ "rsa",
+ "serde_json",
+ "steam",
+ "thiserror 2.0.24",
+ "tokio",
+]
+
+[[package]]
 name = "uuid"
 version = "1.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

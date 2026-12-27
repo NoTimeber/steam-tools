@@ -249,7 +249,7 @@ impl Raw {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::task::JoinHandle;
@@ -257,7 +257,7 @@ mod tests {
     use super::*;
 
     /// 本机假 Steam:按顺序给这些回复 (状态码, 内容),最后返回收到的请求。
-    pub async fn steam(replies: Vec<(u16, String)>) -> (Market, JoinHandle<Vec<String>>) {
+    pub async fn serve(replies: Vec<(u16, String)>) -> (String, JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {
@@ -286,6 +286,11 @@ mod tests {
             }
             seen
         });
+        (base, task)
+    }
+
+    pub async fn steam(replies: Vec<(u16, String)>) -> (Market, JoinHandle<Vec<String>>) {
+        let (base, task) = serve(replies).await;
         let mut market = Market::new(None, "76561190000000001", "steamLoginSecure=x; sessionid=sid").unwrap();
         market.client = Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap();
         (market.base, market.quote_retry) = (base, Duration::ZERO);

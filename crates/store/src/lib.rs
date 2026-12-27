@@ -10,6 +10,7 @@ pub mod mafile;
 pub mod proxies;
 mod schema;
 mod sessions;
+mod uu;
 mod vault;
 
 use std::path::PathBuf;
@@ -20,6 +21,7 @@ pub use db::Store;
 pub use groups::Group;
 pub use import::{NewAccount, parse_accounts_text};
 pub use sessions::{Session, session_key};
+pub use uu::{UuBinding, UuToken};
 pub use vault::Vault;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
