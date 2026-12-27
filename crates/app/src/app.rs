@@ -1260,6 +1260,40 @@ mod tests {
     }
 
     #[test]
+    fn library_pictures_stay_sharp_on_a_200_percent_screen() {
+        let folder = std::env::temp_dir().join(format!("steam-tools-sharp-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // 72 个点宽的格子在 200% 的屏幕上是 144 个像素,一黑一白的竖线应该原样画出来
+        let stripes = [[0, 0, 0, 255], [255; 4]].concat().repeat(144 * 72);
+        let stripes = cpui::Bitmap::from_rgba(144, 144, stripes).unwrap();
+        let mut avatars = vec![folder.join("stripes.png")];
+        let png = cpui::ClipboardImage::from_bitmap(&stripes).unwrap().png().to_vec();
+        std::fs::write(&avatars[0], png).unwrap();
+        for _ in 0..7 {
+            avatars.push(crate::core::art::make(&folder, 184, Default::default()).unwrap());
+        }
+        let mut app = sample();
+        let library = store::ProfileLibrary { avatars, ..Default::default() };
+        app.core.store().set_profile_library(&library).unwrap();
+        app.page = Page::Library;
+        app.accounts.open_profile().show_field(1);
+        let mut window = Window::new(app, theme::themes().0);
+        window.target = Offscreen::new(SIZE.0, SIZE.1, 2.0).unwrap();
+        let black =
+            |window: &Window| window.target.snapshot().pixels.iter().filter(|pixel| **pixel & 0xff_ffff == 0).count();
+        for _ in 0..200 {
+            window.settle();
+            if black(&window) >= 72 * 144 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        window.shot("library-sharp");
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(black(&window) >= 72 * 144, "竖线糊了:{}", black(&window));
+    }
+
+    #[test]
     fn log_opens_over_the_page() {
         let mut app = ToolApp::new(Store::in_memory());
         app.page = Page::Settings;

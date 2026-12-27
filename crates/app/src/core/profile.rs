@@ -17,10 +17,10 @@ use super::{Core, Event, Shared, art, home, online, pool};
 use crate::log::Level;
 
 const AT_ONCE: usize = 2;
-/// 界面上小图的边长
-const THUMB: u32 = 64;
 /// Steam 的头像最大就是这么大,本机先裁好缩好再传
 const AVATAR: u32 = 184;
+/// 界面上的小图也留这么大,画的时候才缩:高分屏上 72 个点的格子有 144 个像素甚至更多
+const THUMB: u32 = AVATAR;
 const FILE_MAX: u64 = 20 * 1024 * 1024;
 /// 连着几个账号被限流就不往下改了
 const LIMITED_MAX: u32 = 2;
@@ -391,23 +391,30 @@ pub fn square(image: &Bitmap, size: u32) -> Result<Bitmap, String> {
     let size = side.min(size as usize);
     let (left, top) = ((width - side) / 2, (height - side) / 2);
     let pixels = image.rgba();
-    let span = |at: usize| (at * side / size, ((at + 1) * side).div_ceil(size));
+    // 每个新点盖住哪些原来的点,各盖住多少(以 1/size 个点为单位,加起来是 side)
+    let spans: Vec<Vec<(usize, u64)>> = (0..size)
+        .map(|at| {
+            let (from, to) = (at * side, (at + 1) * side);
+            let covered = |source: usize| ((source + 1) * size).min(to) - (source * size).max(from);
+            (from / size..to.div_ceil(size)).map(|source| (source, covered(source) as u64)).collect()
+        })
+        .collect();
     let mut out = Vec::with_capacity(size * size * 4);
-    for y in 0..size {
-        for x in 0..size {
-            let ((x0, x1), (y0, y1)) = (span(x), span(y));
+    let count = (side * side * 255) as u64;
+    for rows in &spans {
+        for columns in &spans {
             let mut sum = [0_u64; 3];
-            for row in y0..y1 {
-                let start = ((top + row) * width + left + x0) * 4;
-                for pixel in pixels[start..start + (x1 - x0) * 4].as_chunks::<4>().0 {
+            for (row, tall) in rows {
+                let line = &pixels[((top + row) * width + left) * 4..];
+                for (column, wide) in columns {
+                    let pixel = &line[column * 4..][..4];
                     let alpha = u64::from(pixel[3]);
                     for (sum, value) in sum.iter_mut().zip(pixel) {
-                        *sum += u64::from(*value) * alpha + 255 * (255 - alpha);
+                        *sum += (u64::from(*value) * alpha + 255 * (255 - alpha)) * tall * wide;
                     }
                 }
             }
-            let count = ((x1 - x0) * (y1 - y0) * 255) as u64;
-            out.extend(sum.map(|sum| (sum / count) as u8));
+            out.extend(sum.map(|sum| ((sum + count / 2) / count) as u8));
             out.push(255);
         }
     }
@@ -650,6 +657,10 @@ mod tests {
         let cropped = square(&Bitmap::from_rgba(200, 100, pixels).unwrap(), 64).unwrap();
         assert_eq!(cropped.size(), (64, 64));
         assert!(cropped.rgba().chunks(4).all(|pixel| pixel == [0, 0, 255, 255]));
+        // 三个点缩成两个:中间那个各分一半
+        let line = [[0, 0, 0, 255], [90, 90, 90, 255], [240, 240, 240, 255]].concat().repeat(3);
+        let small = square(&Bitmap::from_rgba(3, 3, line).unwrap(), 2).unwrap();
+        assert_eq!((small.rgba()[0], small.rgba()[4]), (30, 190));
         let clear = square(&picture(10, 10, [0, 0, 0, 0]), 64).unwrap();
         assert_eq!((clear.size(), &clear.rgba()[..4]), ((10, 10), &[255; 4][..]), "小图不放大,透明垫白");
         assert!(decode(b"GIF89a").is_err());
