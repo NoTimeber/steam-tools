@@ -12,6 +12,8 @@ store = { path = "../store" }
 uu = { path = "../uu" }
 base64 = "0.22"
 getrandom = "0.3"
+# 画 Q 版头像;只要矢量图形,不带文字和图片
+resvg = { version = "0.45.1", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1.47", features = ["rt-multi-thread", "macros", "sync", "time"] }

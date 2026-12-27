@@ -10,6 +10,7 @@ use store::ProfileLibrary;
 
 use super::plan::{self, AVATAR, COUNTRY, LABELS, NAME, SUMMARY};
 use super::{Cx, ProfilePage, file_name, thumb};
+use crate::core::art::Style;
 use crate::core::names;
 use crate::log::Level;
 use crate::pages::{footer, icon_button, pressable, read_text, to_ids, to_rows};
@@ -154,16 +155,22 @@ impl ProfilePage {
         let mut go = false;
         ui.dialog(MAKE).title(format_args!("随机生成{}", LABELS[field])).children(|ui| {
             ui.text(match field {
-                NAME => "有短词、短句、带数字的等等，不和资料库里的重复。",
+                NAME if self.make_english => "像玩家自己起的英文名，不和资料库里的重复。",
+                NAME => "五个字的小吃名，像「软软奶黄包」，不和资料库里的重复。",
                 SUMMARY => "一句话的短简介，不和资料库里的重复。",
-                _ => "软件在本机画图案头像，不联网，每张都不一样。",
+                _ => "软件在本机画，不联网，每张都不一样。",
             })
             .muted();
             ui.row().gap(8).items_center().children(|ui| {
                 ui.text("生成");
                 ui.number_input(&mut self.make_count, 1..=500).w(100);
                 ui.text(unit(field));
-                if field != AVATAR {
+                if field == AVATAR {
+                    ui.segmented(&mut self.make_style).children(|ways| {
+                        ways.item(Style::Chibi, "Q 版小人");
+                        ways.item(Style::Pattern, "图案");
+                    });
+                } else {
                     ui.segmented(&mut self.make_english).children(|ways| {
                         ways.item(false, "中文");
                         ways.item(true, "英文");
@@ -186,7 +193,7 @@ impl ProfilePage {
             self.shelf.problem.clear();
             if field == AVATAR {
                 self.shelf.making = true;
-                cx.core.make_avatars(self.make_count as usize);
+                cx.core.make_avatars(self.make_count as usize, self.make_style);
             } else {
                 self.make_lines(ui, cx);
             }

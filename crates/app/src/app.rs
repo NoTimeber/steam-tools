@@ -1216,7 +1216,7 @@ mod tests {
         // 「设置个人资料」里点一张头像,也是从资料库拿掉
         window.click(269.0, 452.0);
         assert_eq!(window.app.accounts.open_profile().stock()[1], 3);
-        window.app.core.make_avatars(2);
+        window.app.core.make_avatars(2, Default::default());
         window.wait(|app| app.core.store().profile_library().unwrap().avatars.len() == 5);
         for path in &window.app.core.store().profile_library().unwrap().avatars[3..] {
             std::fs::remove_file(path).unwrap();

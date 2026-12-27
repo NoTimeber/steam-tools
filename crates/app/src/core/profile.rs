@@ -145,7 +145,7 @@ impl Core {
     }
 
     /// 随机画几张头像,存在软件旁边的 avatars 文件夹。
-    pub fn make_avatars(&mut self, count: usize) {
+    pub fn make_avatars(&mut self, count: usize, style: art::Style) {
         let shared = Arc::clone(&self.shared);
         self.spawn(async move {
             let work = spawn_blocking(move || {
@@ -155,7 +155,7 @@ impl Core {
                 }
                 let mut made = Vec::new();
                 for _ in 0..count {
-                    match art::make(&folder, AVATAR) {
+                    match art::make(&folder, AVATAR, style) {
                         Ok(path) => made.push(path),
                         Err(error) => return (made, Some(error)),
                     }

@@ -1,13 +1,23 @@
-//! 在本机随机画头像:不联网,画的都是几何图案,同一张不会画两次。
+//! 在本机随机画头像:不联网,同一张不会画两次。Q 版小人在 [`super::chibi`],几何图案在这里。
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use cpui::Bitmap;
 
+use super::chibi;
+
 /// 每个点横竖各取几个样,边缘才不会有锯齿
 const SAMPLES: u32 = 3;
 const TRIES: u32 = 20;
+
+/// 随机头像画什么
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Style {
+    #[default]
+    Chibi,
+    Pattern,
+}
 
 type Color = [f32; 3];
 
@@ -209,9 +219,13 @@ fn paint(seed: u64, size: u32) -> Vec<u8> {
 }
 
 /// 画一张存进 `folder`。文件名是画面的指纹,已经有的就换一张画。
-pub fn make(folder: &Path, size: u32) -> Result<PathBuf, String> {
+pub fn make(folder: &Path, size: u32, style: Style) -> Result<PathBuf, String> {
     for _ in 0..TRIES {
-        let pixels = paint(Dice::new()?.0, size);
+        let mut dice = Dice::new()?;
+        let pixels = match style {
+            Style::Chibi => chibi::paint(&mut dice, size)?,
+            Style::Pattern => paint(dice.0, size),
+        };
         let mut print = DefaultHasher::new();
         pixels.hash(&mut print);
         let path = folder.join(format!("{:016x}.png", print.finish()));
@@ -234,8 +248,10 @@ mod tests {
     fn pictures_differ_and_open_again() {
         let folder = std::env::temp_dir().join(format!("steam-tools-art-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let made: std::collections::BTreeSet<PathBuf> = (0..30).map(|_| make(&folder, 64).unwrap()).collect();
-        assert_eq!(made.len(), 30);
+        let styles = [Style::Chibi, Style::Pattern];
+        let made: std::collections::BTreeSet<PathBuf> =
+            (0..60).map(|at| make(&folder, 64, styles[at % 2]).unwrap()).collect();
+        assert_eq!(made.len(), 60);
         for path in &made {
             assert_eq!(Bitmap::from_png(&std::fs::read(path).unwrap()).unwrap().size(), (64, 64));
         }
@@ -247,7 +263,12 @@ mod tests {
     fn the_same_seed_paints_the_same() {
         assert!(paint(1, 32) == paint(1, 32) && paint(1, 32) != paint(2, 32));
         let Some(folder) = std::env::var_os("STEAM_TOOLS_SHOTS") else { return };
-        let (across, side) = (10, 92);
+        sheet(&folder, "avatar-patterns.png", paint);
+        sheet(&folder, "avatar-chibi.png", |seed, side| chibi::paint(&mut Dice(seed), side).unwrap());
+    }
+
+    fn sheet(folder: &std::ffi::OsStr, name: &str, paint: impl Fn(u64, u32) -> Vec<u8>) {
+        let (across, side) = (8, 184);
         let mut sheet = vec![0; (across * side * across * side * 4) as usize];
         for at in 0..across * across {
             let picture = paint(u64::from(at) + 1000, side);
@@ -259,6 +280,6 @@ mod tests {
         }
         let sheet = Bitmap::from_rgba(across * side, across * side, sheet).unwrap();
         let png = crate::core::profile::to_png(&sheet).unwrap();
-        std::fs::write(Path::new(&folder).join("avatar-samples.png"), png).unwrap();
+        std::fs::write(Path::new(folder).join(name), png).unwrap();
     }
 }

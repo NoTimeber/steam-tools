@@ -23,6 +23,8 @@ use plan::{AVATAR, COUNTRY, Fill, LABELS, NAME, SUMMARY, Same};
 use preview::EditForm;
 use shelf::Shelf;
 
+use crate::core::art::Style;
+
 const PICTURES: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
 const CONFIRM: &str = "profile-start";
 const RESTORE: &str = "profile-restore";
@@ -78,6 +80,8 @@ pub struct ProfilePage {
     make_count: u32,
     /// 随机生成英文的,否则中文
     make_english: bool,
+    /// 头像画小人还是图案
+    make_style: Style,
     list: ListForm,
     thumbs: Thumbs,
     lines: Vec<Line>,
@@ -107,6 +111,7 @@ impl Default for ProfilePage {
             shelf: Shelf::default(),
             make_count: 50,
             make_english: false,
+            make_style: Style::default(),
             list: ListForm::default(),
             thumbs: Thumbs::new(),
             lines: Vec::new(),
