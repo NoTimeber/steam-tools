@@ -27,7 +27,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::cm;
 use crate::cs2::{self, Change};
-use crate::gc::{self, CS2_APP_ID, FromGc, ToGc};
+use crate::gc::{self, FromGc, Game, GcPacket, ToGc};
 use crate::transport::{ConnectError, Link, Proxy, connect};
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(45);
@@ -149,6 +149,8 @@ pub enum Event {
     },
     /// CS2 GC 来的变化
     Cs2(Change),
+    /// TF2 GC 连上了 / 断了(会自己重连)
+    Tf2(bool),
     /// 被 Steam 登出
     LoggedOff(Failure),
     /// 连接断了
@@ -165,9 +167,11 @@ pub struct Online {
     wallet: Events<CMsgClientWalletInfoUpdate>,
     logged_off: Events<CMsgClientLoggedOff>,
     from_gc: Events<FromGc>,
+    /// 正在哪个游戏里
+    playing: Option<Game>,
     /// 还没连上 GC 时:下次什么时候打招呼、之后隔多久
     hello: Option<(Instant, Duration)>,
-    pending: VecDeque<Change>,
+    pending: VecDeque<Event>,
 }
 
 /// 网页登录状态。
@@ -211,7 +215,7 @@ pub async fn log_in(account: &str, credentials: Credentials, proxy: Option<&Prox
             () = closed.cancelled() => return Err(Failure::new(FailKind::Network, "登录途中连接断了")),
         };
         let (hello, pending) = (None, VecDeque::new());
-        Ok(Online { connection, link, profile, wallet, logged_off, from_gc, hello, pending })
+        Ok(Online { connection, link, profile, wallet, logged_off, from_gc, playing: None, hello, pending })
     };
     timeout(LOGIN_TIMEOUT, work).await.unwrap_or_else(|_| Err(Failure::new(FailKind::Network, "登录超时")))
 }
@@ -249,29 +253,38 @@ impl Online {
         })
     }
 
-    /// 进 CS2,然后跟它的 GC 打招呼;连上时会有 [`Change::Connected`]。
-    pub async fn play_cs2(&mut self) -> Result<(), Failure> {
-        let game = GamePlayed { game_id: Some(u64::from(CS2_APP_ID)), ..GamePlayed::default() };
-        let playing = CMsgClientGamesPlayed { games_played: vec![game], ..CMsgClientGamesPlayed::default() };
+    /// 进游戏(原来在别的游戏就换过去),然后跟它的 GC 打招呼,连上时会有
+    /// [`Change::Connected`] 或 [`Event::Tf2`];`None` 是退出游戏。
+    pub async fn play(&mut self, game: Option<Game>) -> Result<(), Failure> {
+        let game_of = |game: Game| GamePlayed { game_id: Some(u64::from(game.app_id())), ..GamePlayed::default() };
+        let games_played = game.into_iter().map(game_of).collect();
+        let playing = CMsgClientGamesPlayed { games_played, ..CMsgClientGamesPlayed::default() };
         self.connection
             .send_with_kind(playing, EMsg::k_EMsgClientGamesPlayedWithDataBlob)
             .await
             .map_err(|error| failure_of(ConnectionError::Network(error), true))?;
-        self.hello = Some((Instant::now() + HELLO_FIRST, HELLO_GAP));
+        self.playing = game;
+        self.hello = game.map(|_| (Instant::now() + HELLO_FIRST, HELLO_GAP));
+        self.pending.clear();
         Ok(())
     }
 
     async fn say_hello(&mut self) {
-        let Ok(message) = cs2::hello()
-            .map_err(gc::GcError::from)
-            .and_then(|body| gc::encode(CS2_APP_ID, cs2::HELLO, gc::JOB_NONE, &body))
+        let Some(game) = self.playing else { return };
+        let body = match game {
+            Game::Cs2 => cs2::hello(),
+            // TF2 的不用带内容
+            Game::Tf2 => Ok(Vec::new()),
+        };
+        let Ok(message) =
+            body.map_err(gc::GcError::from).and_then(|body| gc::encode(game.app_id(), cs2::HELLO, gc::JOB_NONE, &body))
         else {
             return;
         };
         let header = NetMessageHeader {
             session_id: self.connection.session_id(),
             steam_id: self.connection.steam_id(),
-            source_app_id: Some(CS2_APP_ID),
+            source_app_id: Some(game.app_id()),
             ..NetMessageHeader::default()
         };
         // 发不出去说明连接断了,另外会知道
@@ -280,8 +293,12 @@ impl Online {
 
     fn heard_from_gc(&mut self, message: &FromGc) {
         let Ok(packet) = gc::decode(&message.0) else { return };
-        if packet.app_id != CS2_APP_ID {
+        // 换游戏之后可能还会来前一个游戏的
+        if self.playing.is_none_or(|game| game.app_id() != packet.app_id) {
             return;
+        }
+        if self.playing == Some(Game::Tf2) {
+            return self.heard_from_tf2(&packet);
         }
         // 解不开的消息当没收到:等不到回应的那边会超时
         for change in cs2::read(&packet).unwrap_or_default() {
@@ -291,14 +308,23 @@ impl Online {
                 Change::Lost => continue,
                 _ => {}
             }
-            self.pending.push_back(change);
+            self.pending.push_back(Event::Cs2(change));
         }
+    }
+
+    fn heard_from_tf2(&mut self, packet: &GcPacket) {
+        match packet.msg_type {
+            cs2::WELCOME => self.hello = None,
+            cs2::GOODBYE if self.hello.is_none() => self.hello = Some((Instant::now() + HELLO_FIRST, HELLO_GAP)),
+            _ => return,
+        }
+        self.pending.push_back(Event::Tf2(self.hello.is_none()));
     }
 
     pub async fn next_event(&mut self) -> Event {
         loop {
-            if let Some(change) = self.pending.pop_front() {
-                return Event::Cs2(change);
+            if let Some(event) = self.pending.pop_front() {
+                return event;
             }
             let hello_at = self.hello.map(|(at, _)| at);
             tokio::select! {

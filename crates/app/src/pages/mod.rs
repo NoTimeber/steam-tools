@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use cpui::Ui;
 
-use crate::core::{Core, Snapshot, Status};
+use crate::core::{Core, Gc, Snapshot, Status};
 use crate::log::{Level, Log};
 
 /// 导入的文件最大多大;选错成大文件时不至于卡住
@@ -23,12 +23,19 @@ pub struct Cx<'c> {
     pub core: &'c mut Core,
     pub data: &'c mut Snapshot,
     pub statuses: &'c HashMap<String, Status>,
+    pub gcs: &'c HashMap<String, Gc>,
     pub log: &'c mut Log,
 }
 
 impl Cx<'_> {
     pub fn status(&self, key: &str) -> &Status {
         self.statuses.get(key).unwrap_or(&Status::Offline)
+    }
+
+    /// 不在线的一律算没连。
+    pub fn gc(&self, key: &str) -> Gc {
+        let online = *self.status(key) == Status::Online;
+        self.gcs.get(key).copied().filter(|_| online).unwrap_or_default()
     }
 
     /// 改了数据之后重新读一遍。

@@ -14,8 +14,9 @@ const SO_CREATE: u32 = 21;
 const SO_UPDATE: u32 = 22;
 const SO_DESTROY: u32 = 23;
 const SO_UPDATE_MULTIPLE: u32 = 26;
-const WELCOME: u32 = 4004;
+pub const WELCOME: u32 = 4004;
 pub const HELLO: u32 = 4006;
+pub const GOODBYE: u32 = 4008;
 const CONNECTION_STATUS: u32 = 4009;
 const LOGON_FATAL: u32 = 9187;
 

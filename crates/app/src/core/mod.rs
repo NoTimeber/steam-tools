@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use cpui::{Bitmap, Waker};
 use steam::confirm::{Confirmation, Confirmer};
+use steam::gc::Game;
 use steam::inventory::Item;
 use steam::{cm, totp, web};
 use store::proxies::{Check, CheckStatus, Config, Kind, Proxy};
@@ -62,11 +63,22 @@ impl Status {
     }
 }
 
+/// 在线账号的 GC 连接。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Gc {
+    #[default]
+    Off,
+    Connecting(Game),
+    On(Game),
+}
+
 pub enum Event {
     ProbeFinished(Result<cm::Probe, String>),
     Log(Level, String),
     /// 账号键、新状态
     Status(String, Status),
+    /// 账号键、它的 GC 连接
+    Gc(String, Gc),
     /// 名单、分组、钱包或代理有变,重新读
     Changed,
     Confirmations(String, Result<Vec<Confirmation>, String>),
@@ -291,6 +303,13 @@ impl Core {
 
     pub fn log_out(&self, name: &str) {
         online::stop(&self.shared, name);
+    }
+
+    /// 连这个游戏的 GC(原来连着别的就换过去);`None` 是断开。
+    pub fn connect_gc(&self, name: &str, game: Option<Game>) {
+        if !online::connect_gc(&self.shared, name, game) {
+            self.shared.log(Level::Warn, format!("{name}：账号不在线，登录后才能连 GC"));
+        }
     }
 
     pub fn load_confirmations(&mut self, name: String) {

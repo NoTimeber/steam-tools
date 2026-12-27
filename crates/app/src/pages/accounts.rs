@@ -6,13 +6,14 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::{Local, TimeZone};
-use cpui::{Align, FileDialog, IconName, Sort, TableColumn, Ui};
+use cpui::{Align, CursorIcon, FileDialog, IconName, Sort, TableColumn, Ui};
 use steam::confirm::Confirmation;
+use steam::gc::Game;
 use store::proxies::Binding;
 use store::{ExportRow, NewAccount, account_key, accounts_to_csv, mafile, parse_accounts_csv, parse_accounts_text};
 
 use super::{Cx, footer, natural, read_text, stat, to_ids, to_rows};
-use crate::core::{Event, Row, Status, guard_code};
+use crate::core::{Event, Gc, Row, Status, guard_code};
 use crate::log::Level;
 use crate::money;
 
@@ -25,8 +26,13 @@ const STATES: [(StateFilter, &str); 4] = [
 ];
 const COLUMN_NAME: usize = 1;
 const COLUMN_STATUS: usize = 2;
-const COLUMN_BALANCE: usize = 4;
-const WIDE: f32 = 1080.0;
+const GC_FILTERS: [(Option<bool>, &str); 3] =
+    [(None, "全部 GC"), (Some(true), "GC 已连接"), (Some(false), "GC 未连接")];
+/// GC 列(窗口太窄时没有)插在这里,余额在它后面第二列
+const COLUMN_GC: usize = 3;
+/// 窗口至少这么宽才有 GC 列;更窄时在“更多”菜单里
+const ROOMY: f32 = 960.0;
+const WIDE: f32 = 1160.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum StateFilter {
@@ -51,6 +57,7 @@ enum Act {
     LogOut(Vec<String>),
     EnterCode(String),
     Confirm(String),
+    Gc(String, Option<Game>),
     Group(Vec<String>, String),
     Proxy(Vec<String>),
     Remove(Vec<String>),
@@ -82,6 +89,10 @@ pub struct AccountsPage {
     search: String,
     group: String,
     state: StateFilter,
+    /// 只看 GC 连着的 / 没连的
+    gc: Option<bool>,
+    /// 上次画的时候有没有 GC 列
+    gc_column: bool,
     sort: Option<Sort>,
     picked: BTreeSet<String>,
     import_text: String,
@@ -102,6 +113,8 @@ impl Default for AccountsPage {
             search: String::new(),
             group: ALL.to_owned(),
             state: StateFilter::All,
+            gc: None,
+            gc_column: true,
             sort: None,
             picked: BTreeSet::new(),
             import_text: String::new(),
@@ -256,6 +269,7 @@ impl AccountsPage {
     fn stats(&self, ui: &mut Ui<'_>, cx: &Cx<'_>) {
         let rows = &cx.data.rows;
         let online = rows.iter().filter(|row| *cx.status(&row.key) == Status::Online).count();
+        let connected = rows.iter().filter(|row| matches!(cx.gc(&row.key), Gc::On(_))).count();
         let guarded = rows.iter().filter(|row| !row.shared_secret.is_empty()).count();
         let ungrouped = rows.iter().filter(|row| row.group_id.is_empty()).count();
         let mut totals: Vec<(Option<i64>, f64)> = Vec::new();
@@ -269,6 +283,7 @@ impl AccountsPage {
         ui.flow().w_fill().gap(8).children(|ui| {
             stat(ui, "账号", rows.len());
             stat(ui, "在线", online);
+            stat(ui, "GC 已连接", connected);
             stat(ui, "有令牌", guarded);
             stat(ui, "未分组", ungrouped);
             for (currency, total) in totals {
@@ -282,9 +297,10 @@ impl AccountsPage {
         let mut groups = vec![(ALL.to_owned(), "全部分组".to_owned()), (String::new(), "未分组".to_owned())];
         groups.extend(cx.data.groups.iter().map(|group| (group.id.clone(), group.name.clone())));
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.text_input(&mut self.search).placeholder("搜索账号或 SteamID").icon(IconName::Search).clearable().w(220);
+            ui.text_input(&mut self.search).placeholder("搜索账号或 SteamID").icon(IconName::Search).clearable().w(200);
             ui.select(&mut self.group, &groups).w(130);
             ui.select(&mut self.state, &STATES).w(110);
+            ui.select(&mut self.gc, &GC_FILTERS).w(120);
             ui.spacer();
             if self.picked.is_empty() {
                 return;
@@ -310,13 +326,24 @@ impl AccountsPage {
             .rows
             .iter()
             .filter(|row| matches(row, cx.status(&row.key), &search, &self.group, self.state))
+            .filter(|row| self.gc.is_none_or(|on| on == matches!(cx.gc(&row.key), Gc::On(_))))
             .collect();
+        let width = ui.window_size().0;
+        let gc_column = width >= ROOMY;
+        let balance_at = COLUMN_GC + 1 + usize::from(gc_column);
+        if gc_column != self.gc_column {
+            // 多一列少一列之后,按余额排的还是按余额排
+            self.gc_column = gc_column;
+            if let Some(sort) = self.sort.as_mut().filter(|sort| sort.column > COLUMN_GC) {
+                sort.column = balance_at;
+            }
+        }
         if let Some(sort) = self.sort {
             rows.sort_by(|a, b| match sort.column {
                 COLUMN_NAME => sort.order(natural(&a.key, &b.key)),
                 COLUMN_STATUS => sort.order(rank(cx.status(&a.key)).cmp(&rank(cx.status(&b.key)))),
                 // 没有余额的总在最后
-                COLUMN_BALANCE => match (a.balance, b.balance) {
+                at if at == balance_at => match (a.balance, b.balance) {
                     (Some(x), Some(y)) => sort.order(x.total_cmp(&y)),
                     (x, y) => y.is_some().cmp(&x.is_some()),
                 },
@@ -330,18 +357,21 @@ impl AccountsPage {
         let ids: Vec<&str> = rows.iter().map(|row| row.key.as_str()).collect();
         let mut selected = to_rows(&self.picked, &ids);
         // 窗口窄时不显示分组和代理,把地方留给账号名
-        let wide = ui.window_size().0 >= WIDE;
+        let wide = width >= WIDE;
         let mut columns = vec![
-            TableColumn::new("#").w(36).align(Align::End),
+            TableColumn::new("#").w(30).align(Align::End),
             TableColumn::new("账号").w_fill().sortable(),
-            TableColumn::new("状态").w(88).sortable(),
-            TableColumn::new("验证码").w(100),
+            TableColumn::new("状态").w(78).sortable(),
+            TableColumn::new("验证码").w(92),
             TableColumn::new("余额").w(96).align(Align::End).sortable(),
-            TableColumn::new("").w(166).align(Align::End),
+            TableColumn::new("").w(128).align(Align::End),
         ];
         if wide {
             columns.insert(5, TableColumn::new("代理").w(104));
             columns.insert(5, TableColumn::new("分组").w(72));
+        }
+        if gc_column {
+            columns.insert(COLUMN_GC, TableColumn::new("GC").w(66));
         }
         let slots = cx.core.slots();
         let mut codes_shown = false;
@@ -354,6 +384,9 @@ impl AccountsPage {
                 line.text(index + 1).muted();
                 line.text(&row.name).truncate();
                 line.cell(|ui| status_badge(ui, status));
+                if gc_column {
+                    line.cell(|ui| gc_cell(ui, cx, row, act));
+                }
                 line.cell(|ui| {
                     let Some((code, left)) = guard_code(&row.shared_secret) else {
                         ui.text("—").muted();
@@ -411,6 +444,7 @@ impl AccountsPage {
         match act {
             Act::LogIn(names) => cx.core.log_in(names),
             Act::LogOut(names) => names.iter().for_each(|name| cx.core.log_out(name)),
+            Act::Gc(name, game) => cx.core.connect_gc(&name, game),
             Act::EnterCode(name) => {
                 self.code_for = name;
                 self.code.clear();
@@ -819,6 +853,53 @@ fn status_badge(ui: &mut Ui<'_>, status: &Status) {
     }
 }
 
+/// GC 列:没连时点了选游戏,连着时点了断开。
+fn gc_cell(ui: &mut Ui<'_>, cx: &Cx<'_>, row: &Row, act: &mut Option<Act>) {
+    if *cx.status(&row.key) != Status::Online {
+        ui.text("—").muted().tooltip("登录成功后才能连接 GC");
+        return;
+    }
+    let button = match cx.gc(&row.key) {
+        Gc::Off => {
+            let button = ui.button("连接").small().outline();
+            button.tooltip("连接 CS2 / TF2 游戏服务器（GC），内购、库存、终端机要用").response()
+        }
+        Gc::Connecting(game) => {
+            let button = ui.button("连接中").small().ghost();
+            button.tooltip(format_args!("正在连接 {} GC，点一下可以取消", game.label())).response()
+        }
+        Gc::On(game) => {
+            let tip = format!("已连接 {} GC，点一下可以断开", game.label());
+            let frame = ui.row().rounded_md().hover(|style| style.opacity(0.75));
+            let (_, response) = frame.children_with_response(|ui| {
+                ui.badge(game.label()).success();
+            });
+            if response.hovered() {
+                ui.set_cursor(CursorIcon::Pointer);
+            }
+            ui.tooltip(&response, tip);
+            response
+        }
+    };
+    ui.dropdown_menu(&button).children(|ui| gc_menu(ui, cx, row, act));
+}
+
+fn gc_menu(ui: &mut Ui<'_>, cx: &Cx<'_>, row: &Row, act: &mut Option<Act>) {
+    let mut item = |label: String, icon: IconName, game: Option<Game>| {
+        if ui.menu_item(label).icon(icon).clicked() {
+            *act = Some(Act::Gc(row.name.clone(), game));
+        }
+    };
+    match cx.gc(&row.key) {
+        Gc::Off => {
+            item("连接 CS2 GC".to_owned(), IconName::Plug, Some(Game::Cs2));
+            item("连接 TF2 GC".to_owned(), IconName::Plug, Some(Game::Tf2));
+        }
+        Gc::Connecting(game) => item(format!("取消连接 {} GC", game.label()), IconName::Close, None),
+        Gc::On(game) => item(format!("断开 {} GC", game.label()), IconName::Close, None),
+    }
+}
+
 fn row_buttons(ui: &mut Ui<'_>, cx: &Cx<'_>, row: &Row, status: &Status, act: &mut Option<Act>) {
     ui.row().gap(0).items_center().children(|ui| {
         if *status == Status::NeedCode {
@@ -839,6 +920,10 @@ fn row_buttons(ui: &mut Ui<'_>, cx: &Cx<'_>, row: &Row, status: &Status, act: &m
         ui.dropdown_menu(&more).children(|ui| {
             if !status.is_active() && ui.menu_item("用验证码登录…").icon(IconName::Key).clicked() {
                 *act = Some(Act::EnterCode(row.name.clone()));
+            }
+            if *status == Status::Online && ui.window_size().0 < ROOMY {
+                gc_menu(ui, cx, row, act);
+                ui.menu_separator();
             }
             if ui.menu_item("复制账号名").icon(IconName::Copy).clicked() {
                 *act = Some(Act::Copy(row.name.clone(), "账号名已复制"));

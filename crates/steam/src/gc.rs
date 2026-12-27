@@ -10,6 +10,30 @@ use steam_vent_proto::{RpcMessage, RpcMessageWithKind};
 
 pub const CS2_APP_ID: u32 = 730;
 pub const TF2_APP_ID: u32 = 440;
+
+/// 能连 GC 的游戏。一个账号同一时间只能在其中一个里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Game {
+    Cs2,
+    Tf2,
+}
+
+impl Game {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cs2 => "CS2",
+            Self::Tf2 => "TF2",
+        }
+    }
+
+    pub fn app_id(self) -> u32 {
+        match self {
+            Self::Cs2 => CS2_APP_ID,
+            Self::Tf2 => TF2_APP_ID,
+        }
+    }
+}
+
 /// 没有对应任务时的 job id
 pub const JOB_NONE: u64 = u64::MAX;
 

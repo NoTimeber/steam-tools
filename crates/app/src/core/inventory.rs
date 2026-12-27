@@ -12,6 +12,7 @@ use store::account_key;
 use tokio::sync::{Semaphore, oneshot};
 use tokio::time::{sleep, timeout};
 
+use super::online::Order;
 use super::{Core, Event, Shared, online, pool};
 
 const GC_TIMEOUT: Duration = Duration::from_secs(20);
@@ -55,12 +56,12 @@ impl Shared {
     async fn inventory(&self, name: &str) -> Result<Vec<Item>, String> {
         let key = account_key(name);
         let offline = || "账号不在线，登录后再看库存".to_owned();
-        let asks = {
+        let orders = {
             let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-            live.get(&key).map(online::Live::asks).ok_or_else(offline)?
+            live.get(&key).map(online::Live::orders).ok_or_else(offline)?
         };
         let (ask, answer) = oneshot::channel();
-        asks.send(ask).map_err(|_| offline())?;
+        orders.send(Order::Extras(ask)).map_err(|_| offline())?;
         let extras = match timeout(GC_TIMEOUT, answer).await {
             Ok(Ok(Ok(extras))) => extras,
             Ok(Ok(Err(reason))) => return Err(format!("CS2 GC 没连上（{reason}），过会再刷新库存")),

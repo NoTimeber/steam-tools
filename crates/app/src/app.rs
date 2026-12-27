@@ -6,7 +6,7 @@ use std::time::Duration;
 use cpui::{App, Appearance, Color, ColorStop, GradientShape, IconName, Rect, Ui};
 use store::Store;
 
-use crate::core::{Core, Event, Snapshot, Status};
+use crate::core::{Core, Event, Gc, Snapshot, Status};
 use crate::log::{Level, Log};
 use crate::logo;
 use crate::memory;
@@ -25,6 +25,8 @@ pub struct ToolApp {
     core: Core,
     data: Snapshot,
     statuses: HashMap<String, Status>,
+    /// 在线账号的 GC 连接
+    gcs: HashMap<String, Gc>,
     accounts: AccountsPage,
     proxies: ProxiesPage,
     inventory: InventoryPage,
@@ -55,6 +57,7 @@ impl ToolApp {
             core,
             data,
             statuses: HashMap::new(),
+            gcs: HashMap::new(),
             accounts: AccountsPage::default(),
             proxies: ProxiesPage::default(),
             inventory: InventoryPage::default(),
@@ -101,7 +104,12 @@ impl ToolApp {
             }
             Event::Log(level, text) => self.write(level, text),
             Event::Status(key, status) => {
+                // 每次上线都从没连开始
+                self.gcs.remove(&key);
                 self.statuses.insert(key, status);
+            }
+            Event::Gc(key, gc) => {
+                self.gcs.insert(key, gc);
             }
             Event::Changed => self.reload(),
             Event::Checked(id) => {
@@ -109,12 +117,12 @@ impl ToolApp {
                 self.reload();
             }
             event @ (Event::Inventory(..) | Event::Icon(..)) => {
-                let Self { core, data, statuses, log, inventory, .. } = self;
-                inventory.handle(event, &mut Cx { core, data, statuses, log });
+                let Self { core, data, statuses, gcs, log, inventory, .. } = self;
+                inventory.handle(event, &mut Cx { core, data, statuses, gcs, log });
             }
             event @ (Event::Confirmations(..) | Event::Responded(..)) => {
-                let Self { core, data, statuses, log, accounts, .. } = self;
-                accounts.handle(event, &mut Cx { core, data, statuses, log });
+                let Self { core, data, statuses, gcs, log, accounts, .. } = self;
+                accounts.handle(event, &mut Cx { core, data, statuses, gcs, log });
             }
         }
     }
@@ -157,8 +165,8 @@ impl ToolApp {
                 });
                 return;
             }
-            let Self { core, data, statuses, log, accounts, proxies, inventory, page, .. } = self;
-            let mut cx = Cx { core, data, statuses, log };
+            let Self { core, data, statuses, gcs, log, accounts, proxies, inventory, page, .. } = self;
+            let mut cx = Cx { core, data, statuses, gcs, log };
             match page {
                 Page::Accounts => accounts.show(ui, &mut cx),
                 Page::Inventory => inventory.show(ui, &mut cx),
@@ -248,11 +256,13 @@ mod tests {
     use std::path::Path;
 
     use cpui::{Context, Offscreen, Theme};
+    use steam::gc::Game;
     use store::proxies::{Binding, Check, CheckStatus, Proxy};
 
     use super::*;
     use crate::theme;
 
+    const GC_X: f32 = 545.0;
     const SIZE: (f32, f32) = (1180.0, 760.0);
 
     /// 一个不显示的窗口,可以点和打字。
@@ -388,6 +398,10 @@ mod tests {
         ] {
             app.handle(Event::Status(key.into(), status));
         }
+        for (key, gc) in [("demo_user06", Gc::On(Game::Cs2)), ("demo_user07", Gc::Connecting(Game::Tf2))] {
+            app.handle(Event::Status(key.into(), Status::Online));
+            app.handle(Event::Gc(key.into(), gc));
+        }
         app
     }
 
@@ -398,6 +412,26 @@ mod tests {
         window.app.page = Page::Proxies;
         window.settle();
         assert!(accounts != window.shot("proxies-data"));
+    }
+
+    /// 点 GC 列会弹出菜单,连着的也能点。
+    #[test]
+    fn gc_column_opens_its_menu() {
+        for (name, y) in [("off", 249.0), ("on", 449.0), ("connecting", 489.0)] {
+            let mut window = Window::new(sample(), theme::themes().0);
+            let before = window.shot("gc-column");
+            window.click(GC_X, y);
+            assert!(before != window.shot(&format!("gc-menu-{name}")));
+            assert!(window.app.accounts.picked().is_empty(), "点按钮不该选中这一行");
+        }
+    }
+
+    #[test]
+    fn gc_is_forgotten_when_the_account_goes_offline() {
+        let mut app = sample();
+        app.handle(Event::Status("demo_user06".into(), Status::Reconnecting));
+        app.handle(Event::Status("demo_user06".into(), Status::Online));
+        assert!(!app.gcs.contains_key("demo_user06"));
     }
 
     #[test]
