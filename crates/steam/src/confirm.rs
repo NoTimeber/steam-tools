@@ -36,6 +36,8 @@ pub enum ConfirmError {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Confirmation {
     pub id: String,
+    /// 对应的报价、上架或求购的编号
+    pub creator: String,
     nonce: String,
     pub kind: i64,
     /// Steam 给的类型名(英文)
@@ -97,6 +99,7 @@ fn confirmation_of(raw: &Value) -> Confirmation {
     };
     Confirmation {
         id: text(&raw["id"]),
+        creator: text(&raw["creator_id"]),
         nonce: text(&raw["nonce"]),
         kind: number(&raw["type"]),
         type_name: text(&raw["type_name"]),

@@ -11,7 +11,7 @@ use crate::log::{Level, Log};
 use crate::logo;
 use crate::memory;
 use crate::pages::list::{self, PAGES, Page};
-use crate::pages::{Cx, accounts::AccountsPage, inventory::InventoryPage, proxies::ProxiesPage};
+use crate::pages::{Cx, accounts::AccountsPage, inventory::InventoryPage, market::MarketPage, proxies::ProxiesPage};
 
 const APPEARANCES: [(Appearance, &str); 3] =
     [(Appearance::System, "跟随系统"), (Appearance::Light, "浅色"), (Appearance::Dark, "深色")];
@@ -30,6 +30,7 @@ pub struct ToolApp {
     accounts: AccountsPage,
     proxies: ProxiesPage,
     inventory: InventoryPage,
+    market: MarketPage,
     probing: bool,
     /// 数据打不开的原因;有的话账号和代理都不能用
     broken: Option<String>,
@@ -61,6 +62,7 @@ impl ToolApp {
             accounts: AccountsPage::default(),
             proxies: ProxiesPage::default(),
             inventory: InventoryPage::default(),
+            market: MarketPage::default(),
             probing: false,
             broken,
             #[cfg(test)]
@@ -120,7 +122,17 @@ impl ToolApp {
                 self.proxies.checked(&id);
                 self.reload();
             }
-            event @ (Event::Inventory(..) | Event::Icon(..)) => {
+            Event::Icon(url, bitmap) => {
+                let Self { core, data, statuses, gcs, log, inventory, market, .. } = self;
+                let mut cx = Cx { core, data, statuses, gcs, log };
+                inventory.handle(Event::Icon(url.clone(), bitmap.clone()), &mut cx);
+                market.handle(Event::Icon(url, bitmap), &mut cx);
+            }
+            Event::Market(_) => {
+                let Self { core, data, statuses, gcs, log, market, .. } = self;
+                market.handle(event, &mut Cx { core, data, statuses, gcs, log });
+            }
+            Event::Inventory(..) => {
                 if let Event::Inventory(key, Ok(items)) = &event {
                     self.accounts.inventory_read(key, items.len());
                 }
@@ -167,7 +179,7 @@ impl ToolApp {
 
     fn content(&mut self, ui: &mut Ui<'_>) {
         let entry = list::find(self.page);
-        if matches!(self.page, Page::Accounts | Page::Proxies | Page::Inventory) {
+        if matches!(self.page, Page::Accounts | Page::Proxies | Page::Inventory | Page::Market) {
             if let Some(error) = &self.broken {
                 ui.column().fill().p(24).gap(16).children(|ui| {
                     ui.title(entry.label);
@@ -175,11 +187,12 @@ impl ToolApp {
                 });
                 return;
             }
-            let Self { core, data, statuses, gcs, log, accounts, proxies, inventory, page, .. } = self;
+            let Self { core, data, statuses, gcs, log, accounts, proxies, inventory, market, page, .. } = self;
             let mut cx = Cx { core, data, statuses, gcs, log };
             match page {
                 Page::Accounts => accounts.show(ui, &mut cx),
                 Page::Inventory => inventory.show(ui, &mut cx),
+                Page::Market => market.show(ui, &mut cx),
                 _ => proxies.show(ui, &mut cx),
             }
             return;
@@ -283,10 +296,14 @@ mod tests {
     }
 
     impl Window {
-        fn new(app: ToolApp, mut theme: Theme) -> Self {
+        fn new(app: ToolApp, theme: Theme) -> Self {
+            Self::sized(app, theme, SIZE)
+        }
+
+        fn sized(app: ToolApp, mut theme: Theme, size: (f32, f32)) -> Self {
             // 不要动画,画出来就是最后的样子
             theme.motion = 0.0;
-            let target = Offscreen::new(SIZE.0, SIZE.1, 1.0).unwrap();
+            let target = Offscreen::new(size.0, size.1, 1.0).unwrap();
             let mut window = Self { target, context: Context::new(theme), app };
             window.settle();
             window
@@ -317,6 +334,23 @@ mod tests {
         fn type_text(&mut self, text: &str) {
             self.context.input.text = text.to_owned();
             self.settle();
+        }
+
+        fn press(&mut self, key: cpui::Key) {
+            self.context.input.keys.push(key);
+            self.settle();
+        }
+
+        /// 等后台做完,最多 20 秒。
+        fn wait(&mut self, done: impl Fn(&ToolApp) -> bool) {
+            for _ in 0..2000 {
+                self.settle();
+                if done(&self.app) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("等太久了");
         }
 
         /// 设了 STEAM_TOOLS_SHOTS 就把画面存成 BMP。
@@ -660,6 +694,7 @@ mod tests {
                     ..About::default()
                 };
                 Item {
+                    app: 730,
                     asset_id: 40_000_000_000 + i,
                     about: Arc::new(about),
                     amount: 1,
@@ -708,6 +743,69 @@ mod tests {
         }
         window.shot("inventory-failed");
         assert!(window.app.inventory.failed());
+    }
+
+    fn with_market(theme: Theme, tab: usize, size: (f32, f32)) -> Window {
+        let mut app = sample();
+        app.page = Page::Market;
+        app.market.put_sample("demo_user01", tab);
+        Window::sized(app, theme, size)
+    }
+
+    #[test]
+    fn market_tabs_show_data() {
+        let (light, dark) = theme::themes();
+        let mut seen = Vec::new();
+        for (tab, name) in ["buy", "sell", "listings", "deals"].into_iter().enumerate() {
+            for (theme, size, look) in
+                [(light, SIZE, "light"), (dark, (1440.0, 1000.0), "wide"), (light, (1180.0, 2000.0), "tall")]
+            {
+                let mut window = with_market(theme, tab, size);
+                window.settle();
+                let pixels = window.shot(&format!("market-{name}-{look}"));
+                assert!(!seen.contains(&pixels), "{name} {look}");
+                seen.push(pixels);
+            }
+        }
+    }
+
+    #[test]
+    fn market_products_can_be_searched() {
+        let light = theme::themes().0;
+        let mut window = with_market(light, 0, SIZE);
+        window.click(1044.0, 310.0);
+        window.click(500.0, 310.0);
+        window.type_text("kilowatt");
+        assert_eq!(window.app.market.product(), None);
+        let before = window.shot("market-search-empty");
+        for _ in 0..300 {
+            std::thread::sleep(Duration::from_millis(10));
+            window.settle();
+        }
+        assert!(before != window.shot("market-search"));
+        window.press(cpui::Key::Enter);
+        assert!(window.app.market.product().is_some_and(|name| name.contains("Kilowatt")));
+    }
+
+    /// 挂单、上架、下架都要先确认;没登录查不到价格时要说出来,不能直接上架。
+    #[test]
+    fn market_actions_ask_first() {
+        let light = theme::themes().0;
+        let dimmed = |window: &Window, name: &str| window.shot(name)[5];
+        let mut window = with_market(light, 0, (1180.0, 2000.0));
+        let plain = dimmed(&window, "market-plain");
+        window.click(1098.0, 1198.0);
+        assert!(plain != dimmed(&window, "market-buy-confirm"));
+
+        let mut window = with_market(light, 1, (1180.0, 2000.0));
+        window.click(1085.0, 1029.0);
+        window.wait(|app| app.market.selling().0 > 0);
+        assert!(plain != dimmed(&window, "market-sell-changed"));
+        assert_eq!(window.app.market.selling(), (2, false));
+
+        let mut window = with_market(light, 2, SIZE);
+        window.click(1008.0, 224.0);
+        assert!(plain != dimmed(&window, "market-remove-confirm"));
     }
 
     #[test]

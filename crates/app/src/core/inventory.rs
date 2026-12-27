@@ -7,6 +7,7 @@ use std::time::Duration;
 use cpui::Bitmap;
 use steam::cs2::Extras;
 use steam::inventory::{self, InventoryError, Item};
+use steam::market::CS2;
 use steam::web;
 use store::account_key;
 use tokio::sync::{Semaphore, oneshot};
@@ -70,7 +71,7 @@ impl Shared {
         };
         let session = self.web_session(name).await?;
         let proxy = self.proxy_for(name)?.map(|(proxy, slot)| pool::endpoint(&proxy, slot.index));
-        let result = inventory::fetch(proxy.as_ref(), &session.steam_id, &session.cookie_header, &extras).await;
+        let result = inventory::fetch(CS2, proxy.as_ref(), &session.steam_id, &session.cookie_header, &extras).await;
         result.map_err(
             |error| {
                 if error == InventoryError::NeedLogin { self.web_expired(name) } else { error.to_string() }

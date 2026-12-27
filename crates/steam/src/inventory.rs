@@ -1,4 +1,4 @@
-//! CS2 库存:以社区库存为准(中文名、标签、能否交易和上架),磨损和交易冷却用 GC 的补上。
+//! CS2、TF2 库存:以社区库存为准(中文名、标签、能否交易和上架),磨损和交易冷却用 GC 的补上。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -93,6 +93,7 @@ pub struct About {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
+    pub app: u32,
     pub asset_id: u64,
     pub about: Arc<About>,
     pub amount: u32,
@@ -113,9 +114,14 @@ impl Item {
         let name = &self.about.market_name;
         (self.about.marketable && !name.is_empty()).then(|| {
             let mut url = url::Url::parse(COMMUNITY).expect("固定地址");
-            url.path_segments_mut().expect("固定地址").extend(["market", "listings", "730", name]);
+            url.path_segments_mut().expect("固定地址").extend(["market", "listings", &self.app.to_string(), name]);
             url.into()
         })
+    }
+
+    /// 现在能上架市场:Steam 说可以,也不在冷却。
+    pub fn can_sell(&self, now: i64) -> bool {
+        self.about.marketable && !self.about.market_name.is_empty() && self.tradable_after.is_none_or(|at| at <= now)
     }
 
     pub fn inventory_url(&self, steam_id: &str) -> String {
@@ -268,7 +274,7 @@ fn at_clock<'t>(date: NaiveDate, parts: &mut impl Iterator<Item = &'t str>) -> O
 }
 
 /// 一页的物品,和下一页从哪开始。
-fn read_page(text: &str, extras: &Extras) -> Result<(Vec<Item>, Option<u64>), InventoryError> {
+fn read_page(app: u32, text: &str, extras: &Extras) -> Result<(Vec<Item>, Option<u64>), InventoryError> {
     let page: Page = serde_json::from_str(text).map_err(|_| failed("Steam 的回应看不懂"))?;
     if !is_true(&page.success) {
         return Err(failed(page.error.unwrap_or_else(|| "Steam 没给库存".to_owned())));
@@ -289,6 +295,7 @@ fn read_page(text: &str, extras: &Extras) -> Result<(Vec<Item>, Option<u64>), In
             .unwrap_or_else(|| Arc::new(About { name: format!("物品 {asset_id}"), ..About::default() }));
         let extra = extras.get(&asset_id).copied().unwrap_or_default();
         Some(Item {
+            app,
             asset_id,
             amount: number(&asset.amount).map_or(1, |amount| amount as u32),
             tradable_after: extra.tradable_after.or(about.tradable_after),
@@ -301,8 +308,9 @@ fn read_page(text: &str, extras: &Extras) -> Result<(Vec<Item>, Option<u64>), In
     Ok((items.collect(), next))
 }
 
-/// 读这个账号的 CS2 库存,顺序照 Steam 的(新得到的在前)。
+/// 读这个账号在一个游戏里的库存,顺序照 Steam 的(新得到的在前)。
 pub async fn fetch(
+    app: u32,
     proxy: Option<&Proxy>,
     steam_id: &str,
     cookie: &str,
@@ -317,7 +325,7 @@ pub async fn fetch(
     for _ in 0..MAX_PAGES {
         let mut query = vec![("l", "schinese".to_owned()), ("count", PAGE_SIZE.to_owned())];
         query.extend(start.map(|start: u64| ("start_assetid", start.to_string())));
-        let url = url::Url::parse_with_params(&format!("{COMMUNITY}/inventory/{steam_id}/730/2"), query)
+        let url = url::Url::parse_with_params(&format!("{COMMUNITY}/inventory/{steam_id}/{app}/2"), query)
             .map_err(|_| failed("SteamID 不对"))?;
         let reply = client
             .get(url)
@@ -335,7 +343,7 @@ pub async fn fetch(
             status => return Err(failed(format!("HTTP {}", status.as_u16()))),
         }
         let text = reply.text().await.map_err(|error| failed(web::explain(&error)))?;
-        let (found, next) = read_page(&text, extras)?;
+        let (found, next) = read_page(app, &text, extras)?;
         items.extend(found);
         start = next;
         if start.is_none() {
@@ -400,7 +408,7 @@ mod tests {
             ],
         });
         let extras = Extras::from([(11, Extra { wear: Some(0.25), seed: Some(661), tradable_after: Some(99) })]);
-        let (items, next) = read_page(&page.to_string(), &extras).unwrap();
+        let (items, next) = read_page(730, &page.to_string(), &extras).unwrap();
         assert_eq!(next, Some(12));
         assert_eq!(items.len(), 3);
         let skin = &items[0];
@@ -418,8 +426,8 @@ mod tests {
 
     #[test]
     fn empty_and_refused_inventories() {
-        assert_eq!(read_page(r#"{"success":1,"total_inventory_count":0}"#, &Extras::new()), Ok((vec![], None)));
-        assert_eq!(read_page(r#"{"success":false,"error":"no"}"#, &Extras::new()), Err(failed("no")));
-        assert!(read_page("null", &Extras::new()).is_err());
+        assert_eq!(read_page(730, r#"{"success":1,"total_inventory_count":0}"#, &Extras::new()), Ok((vec![], None)));
+        assert_eq!(read_page(730, r#"{"success":false,"error":"no"}"#, &Extras::new()), Err(failed("no")));
+        assert!(read_page(730, "null", &Extras::new()).is_err());
     }
 }

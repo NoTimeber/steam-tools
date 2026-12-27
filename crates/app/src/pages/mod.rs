@@ -3,6 +3,7 @@
 pub mod accounts;
 pub mod inventory;
 pub mod list;
+pub mod market;
 pub mod proxies;
 pub mod stock;
 

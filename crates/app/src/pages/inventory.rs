@@ -87,7 +87,10 @@ impl InventoryPage {
     pub fn handle(&mut self, event: Event, cx: &mut Cx<'_>) {
         match event {
             Event::Icon(url, bitmap) => {
-                self.icons.insert(url, bitmap);
+                // 市场页下载的不要
+                if let Some(icon) = self.icons.get_mut(&url) {
+                    *icon = bitmap;
+                }
             }
             Event::Inventory(key, result) if key == self.selected => {
                 self.loading = false;
@@ -296,7 +299,7 @@ impl InventoryPage {
         self.page = self.page.min(pages - 1);
         let start = self.page * view.page_size;
         let cells = &shown.cells[start..shown.cells.len().min(start + view.page_size)];
-        fetch_icons(&mut self.icons, cx, cells.iter().map(|cell| &loaded.items[cell[0]]));
+        fetch_icons(&mut self.icons, cx, cells.iter().map(|cell| loaded.items[cell[0]].about.icon.as_str()));
 
         let mut opened = None;
         if view.list {
@@ -445,8 +448,8 @@ impl InventoryPage {
 }
 
 /// 下载这一页还没有的小图,顺便清掉太多的旧图。
-fn fetch_icons<'i>(icons: &mut Icons, cx: &mut Cx<'_>, items: impl Iterator<Item = &'i Item>) {
-    let wanted: HashSet<&str> = items.map(|item| item.about.icon.as_str()).filter(|url| !url.is_empty()).collect();
+pub fn fetch_icons<'i>(icons: &mut Icons, cx: &mut Cx<'_>, urls: impl Iterator<Item = &'i str>) {
+    let wanted: HashSet<&str> = urls.filter(|url| !url.is_empty()).collect();
     let missing: Vec<String> =
         wanted.iter().filter(|url| !icons.contains_key(**url)).map(|url| (*url).to_owned()).collect();
     if missing.is_empty() {

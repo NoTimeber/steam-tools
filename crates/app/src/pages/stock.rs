@@ -253,7 +253,7 @@ pub mod tests {
             marketable: true,
             ..About::default()
         };
-        Item { asset_id, about: Arc::new(about), amount: 1, tradable_after, wear, seed: wear.map(|_| 7) }
+        Item { app: 730, asset_id, about: Arc::new(about), amount: 1, tradable_after, wear, seed: wear.map(|_| 7) }
     }
 
     fn sample() -> Vec<Item> {

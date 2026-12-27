@@ -2,6 +2,7 @@
 
 mod history;
 pub mod inventory;
+pub mod market;
 mod online;
 pub mod pool;
 
@@ -24,6 +25,7 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::sync::Semaphore;
 
 use crate::log::Level;
+use market::MarketEvent;
 use online::Live;
 use pool::Pool;
 
@@ -33,6 +35,8 @@ const RESTORE_GAP: Duration = Duration::from_secs(3);
 /// 轮换代理检测时采样几次
 const ROTATING_SAMPLES: u32 = 3;
 const CHECKS_AT_ONCE: usize = 4;
+/// 同时查几件的行情,多了会被限流
+const QUOTES_AT_ONCE: usize = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Status {
@@ -99,6 +103,7 @@ pub enum Event {
     Session,
     /// 小图地址、图;下载失败是 None
     Icon(String, Option<Bitmap>),
+    Market(MarketEvent),
 }
 
 /// 名单里的一行,不带密码。
@@ -210,6 +215,7 @@ pub struct Core {
     /// 用到网络时才创建
     runtime: Option<Runtime>,
     checks: Arc<Semaphore>,
+    quotes: Arc<Semaphore>,
 }
 
 /// 数据放在哪:exe 旁边;开发和测试时可以用环境变量改。
@@ -232,7 +238,13 @@ impl Core {
             sender,
             waker: OnceLock::new(),
         };
-        Self { shared: Arc::new(shared), receiver, runtime: None, checks: Arc::new(Semaphore::new(CHECKS_AT_ONCE)) }
+        Self {
+            shared: Arc::new(shared),
+            receiver,
+            runtime: None,
+            checks: Arc::new(Semaphore::new(CHECKS_AT_ONCE)),
+            quotes: Arc::new(Semaphore::new(QUOTES_AT_ONCE)),
+        }
     }
 
     pub fn store(&self) -> MutexGuard<'_, Store> {

@@ -7,6 +7,7 @@ pub mod gc;
 pub mod history;
 pub mod inventory;
 pub mod lzma;
+pub mod market;
 pub mod session;
 pub mod totp;
 pub mod transport;

@@ -5,7 +5,7 @@
 | 目录 | 内容 |
 |---|---|
 | `crates/app` | 界面和程序入口 |
-| `crates/steam` | Steam 连接和 CS2 / TF2 的 GC 消息 |
+| `crates/steam` | Steam 连接、CS2 / TF2 的 GC 消息、库存和市场 |
 
 ```powershell
 cargo test --workspace      # 测试
@@ -19,4 +19,10 @@ cargo run -p steam --example probe   # 匿名连一次 Steam
 
 ```powershell
 node crates/steam/tests/gen-vectors.cjs ../steam-tools crates/steam/tests/vectors.json
+```
+
+`crates/steam/data/market-names.tsv.gz` 是搜商品用的词库(英文名、中文名、市场编号),从网页版带的数据生成。中文名来自 [ByMykel/CSGO-API](https://github.com/ByMykel/CSGO-API)(MIT,见同目录的 `LICENSE-CSGO-API`),市场编号来自 [somespecialone/steam-market-ids](https://github.com/somespecialone/steam-market-ids)(WTFPL)。重新生成:
+
+```powershell
+node crates/steam/data/gen-market-names.mjs ../steam-tools crates/steam/data/market-names.tsv.gz
 ```
