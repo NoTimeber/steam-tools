@@ -3,7 +3,7 @@
 
 use cpui::{Align, IconName, TableColumn, Ui};
 use steam::checkout::{Package, Paid};
-use store::account_key;
+use store::{UnsurePayment, account_key};
 
 use super::{Cx, icon_button};
 use crate::core::Status;
@@ -224,6 +224,22 @@ fn spell(plan: &Plan, prices: &[(Region, Result<i64, String>)]) -> String {
 }
 
 impl BuyGamePage {
+    /// 读出上次关软件前没核实的付款。
+    pub fn restore(&mut self, cx: &mut Cx<'_>) {
+        let payments = match cx.core.unsure_payments() {
+            Ok(payments) => payments,
+            Err(error) => {
+                cx.log.push(Level::Error, format!("买游戏：读不出待核实的付款：{error}"));
+                return;
+            }
+        };
+        for UnsurePayment { name, transaction, reason } in payments {
+            let text = format!("{name}：交易 {transaction} 的付款结果还没核实（{reason}），先到「买游戏」核实");
+            cx.log.push(Level::Warn, text);
+            self.holds.push(Hold { key: account_key(&name), name, transaction, reason, checking: false });
+        }
+    }
+
     pub fn handle(&mut self, event: GameEvent, cx: &mut Cx<'_>) {
         match event {
             GameEvent::Found(viewer, id, result) => {
@@ -598,7 +614,10 @@ impl BuyGamePage {
             });
         }
         if let Some(at) = verified {
-            self.holds.remove(at);
+            match cx.core.forget_payment(&self.holds[at].transaction) {
+                Ok(()) => drop(self.holds.remove(at)),
+                Err(error) => cx.failed(ui, format!("没存上：{error}")),
+            }
         }
     }
 

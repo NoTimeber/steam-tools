@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use steam::checkout::{Checkout, Order, Package, Paid};
-use store::account_key;
+use store::{UnsurePayment, account_key};
 use tokio::time::sleep;
 
 use super::{Core, Event, Shared, online, pool};
@@ -110,8 +110,21 @@ impl Core {
                 Ok((checkout, _)) => Ok(checkout.check(&transaction).await),
                 Err(error) => Err(error),
             };
+            if let Ok(Paid::Done | Paid::Failed(_)) = result {
+                shared.settled(&name, &transaction);
+            }
             shared.send(Event::BuyGame(GameEvent::Checked(transaction, result)));
         });
+    }
+
+    /// 付款发出去了、还没核实结果的。
+    pub fn unsure_payments(&self) -> Result<Vec<UnsurePayment>, String> {
+        self.store().unsure_payments().map_err(|error| error.to_string())
+    }
+
+    /// 用户说这笔已经核实过了。
+    pub fn forget_payment(&self, transaction: &str) -> Result<(), String> {
+        self.store().remove_unsure_payment(transaction).map_err(|error| error.to_string())
     }
 }
 
@@ -179,6 +192,13 @@ impl Shared {
     }
 
     async fn buy(&self, name: &str, approved: Option<i64>, ids: &[u32]) -> Progress {
+        if approved.is_some() {
+            match self.store().has_unsure_payment(name) {
+                Ok(false) => {}
+                Ok(true) => return failed("上次付款的结果还没核实"),
+                Err(error) => return failed(format!("读不出有没有待核实的付款：{error}")),
+            }
+        }
         let (checkout, token) = match self.sign_in(name).await {
             Ok(ready) => ready,
             Err(error) => return failed(error),
@@ -195,13 +215,44 @@ impl Shared {
         } else {
             // 先记下交易号,万一中途出事也能对账
             self.log(Level::Info, format!("{name}：核对无误，开始付款，交易号 {transaction}"));
-            match checkout.pay(prepared).await {
-                Paid::Done => State::Bought,
-                Paid::Failed(reason) => State::Failed(reason),
-                Paid::Unsure(reason) => State::Unsure(reason),
-            }
+            self.pay_once(name, &transaction, checkout.pay(prepared)).await
         };
         Progress { state, total, transaction }
+    }
+
+    /// 先把这笔记成待核实再付款,有明确结果才划掉:付到一半软件关了,重开后也不会再买一次。
+    async fn pay_once(&self, name: &str, transaction: &str, pay: impl Future<Output = Paid>) -> State {
+        let unsure = |reason: &str| UnsurePayment {
+            name: name.to_owned(),
+            transaction: transaction.to_owned(),
+            reason: reason.to_owned(),
+        };
+        let saved = self.store().save_unsure_payment(unsure("付款时软件关了"));
+        if let Err(error) = saved {
+            return State::Failed(format!("存不下交易记录，没有付款：{error}"));
+        }
+        match pay.await {
+            Paid::Done => {
+                self.settled(name, transaction);
+                State::Bought
+            }
+            Paid::Failed(reason) => {
+                self.settled(name, transaction);
+                State::Failed(reason)
+            }
+            Paid::Unsure(reason) => {
+                // 存不上也不要紧,前面那条还在
+                let _ = self.store().save_unsure_payment(unsure(&reason));
+                State::Unsure(reason)
+            }
+        }
+    }
+
+    fn settled(&self, name: &str, transaction: &str) {
+        let removed = self.store().remove_unsure_payment(transaction);
+        if let Err(error) = removed {
+            self.log(Level::Warn, format!("{name}：交易 {transaction} 有结果了，但待核实的记录没删掉：{error}"));
+        }
     }
 
     /// 登录好、拿到令牌的结算;商店不认旧的网页登录时换一次新的。
@@ -271,6 +322,33 @@ mod tests {
         let accounts = [account("a", "US", 1), account("b", "CN", 23), account("c", "US", 1), account("d", "AR", 1)];
         let names: Vec<_> = regions(accounts.into_iter()).into_iter().map(|region| region.names).collect();
         assert_eq!(names, [vec!["a", "c"], vec!["b"], vec!["d"]]);
+    }
+
+    /// 付款发出前就要记下;有明确结果才删,没核实之前不能再买。
+    #[test]
+    fn payments_are_written_down_before_they_are_sent() {
+        let core = Core::new(Store::in_memory().unwrap());
+        let shared = &core.shared;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for (paid, kept) in [(Paid::Done, 0), (Paid::Failed("余额不足".into()), 0), (Paid::Unsure("超时".into()), 1)]
+        {
+            runtime.block_on(shared.pay_once("Fake", "9001", async {
+                assert_eq!(shared.store().unsure_payments().unwrap()[0].transaction, "9001");
+                paid
+            }));
+            assert_eq!(core.unsure_payments().unwrap().len(), kept);
+        }
+        assert_eq!(core.unsure_payments().unwrap()[0].reason, "超时");
+        let again = runtime.block_on(shared.buy("fake", Some(1), &[10]));
+        assert_eq!(again.state, State::Failed("上次付款的结果还没核实".into()));
+        core.forget_payment("9001").unwrap();
+        let again = runtime.block_on(shared.buy("fake", Some(1), &[10]));
+        assert!(!matches!(again.state, State::Failed(reason) if reason.contains("核实")));
+
+        // 记不下来就不付款
+        core.store().set_setting("desktop.buygame.unsure", &"坏的").unwrap();
+        let state = runtime.block_on(shared.pay_once("Fake", "9002", async { panic!("不该付款") }));
+        assert!(matches!(state, State::Failed(reason) if reason.contains("没有付款")));
     }
 
     /// 没有网页登录的账号买不了,也不会卡住。

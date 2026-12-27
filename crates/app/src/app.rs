@@ -86,6 +86,8 @@ impl ToolApp {
         if self.broken.is_none() {
             self.core.restore();
             self.core.start_uu();
+            let Self { core, data, statuses, gcs, log, buygame, .. } = self;
+            buygame.restore(&mut Cx { core, data, statuses, gcs, log });
         }
     }
 
@@ -936,6 +938,24 @@ mod tests {
         assert_eq!(window.app.buygame.state(), (1, 1), "没查成的还要留着");
         window.app.handle(checked(Ok(steam::checkout::Paid::Done)));
         assert_eq!(window.app.buygame.state(), (1, 0));
+    }
+
+    /// 上次关软件前没核实的付款,重开后还在,点了「我已核实」才没有。
+    #[test]
+    fn unsure_payments_survive_a_restart() {
+        let mut app = sample();
+        let (name, transaction) = ("demo_user03".to_owned(), "9002".to_owned());
+        let payment = store::UnsurePayment { name, transaction, reason: "超时".into() };
+        app.core.store().save_unsure_payment(payment).unwrap();
+        let ToolApp { core, data, statuses, gcs, log, buygame, .. } = &mut app;
+        buygame.restore(&mut Cx { core, data, statuses, gcs, log });
+        app.page = Page::BuyGame;
+        let mut window = Window::sized(app, theme::themes().0, (1300.0, 820.0));
+        assert_eq!(window.app.buygame.state(), (0, 1));
+        window.shot("buygame-restored");
+        window.click(1225.0, 264.0);
+        assert_eq!(window.app.buygame.state(), (0, 0));
+        assert!(window.app.core.unsure_payments().unwrap().is_empty());
     }
 
     #[test]
