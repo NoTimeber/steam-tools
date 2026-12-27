@@ -11,6 +11,7 @@ use crate::log::{Level, Log};
 use crate::logo;
 use crate::memory;
 use crate::pages::list::{self, PAGES, Page};
+use crate::pages::uu::UuPage;
 use crate::pages::{Cx, accounts::AccountsPage, inventory::InventoryPage, market::MarketPage, proxies::ProxiesPage};
 
 const APPEARANCES: [(Appearance, &str); 3] =
@@ -31,6 +32,7 @@ pub struct ToolApp {
     proxies: ProxiesPage,
     inventory: InventoryPage,
     market: MarketPage,
+    uu: UuPage,
     probing: bool,
     /// 数据打不开的原因;有的话账号和代理都不能用
     broken: Option<String>,
@@ -63,6 +65,7 @@ impl ToolApp {
             proxies: ProxiesPage::default(),
             inventory: InventoryPage::default(),
             market: MarketPage::default(),
+            uu: UuPage::default(),
             probing: false,
             broken,
             #[cfg(test)]
@@ -79,6 +82,7 @@ impl ToolApp {
     pub fn restore(&mut self) {
         if self.broken.is_none() {
             self.core.restore();
+            self.core.start_uu();
         }
     }
 
@@ -116,6 +120,8 @@ impl ToolApp {
             Event::Changed => {
                 self.accounts.changed();
                 self.reload();
+                let Self { core, data, statuses, gcs, log, uu, .. } = self;
+                uu.changed(&mut Cx { core, data, statuses, gcs, log });
             }
             Event::Session => self.accounts.changed(),
             Event::Checked(id) => {
@@ -127,6 +133,10 @@ impl ToolApp {
                 let mut cx = Cx { core, data, statuses, gcs, log };
                 inventory.handle(Event::Icon(url.clone(), bitmap.clone()), &mut cx);
                 market.handle(Event::Icon(url, bitmap), &mut cx);
+            }
+            Event::Uu(event) => {
+                let Self { core, data, statuses, gcs, log, uu, .. } = self;
+                uu.handle(event, &mut Cx { core, data, statuses, gcs, log });
             }
             Event::Market(_) => {
                 let Self { core, data, statuses, gcs, log, market, .. } = self;
@@ -179,7 +189,7 @@ impl ToolApp {
 
     fn content(&mut self, ui: &mut Ui<'_>) {
         let entry = list::find(self.page);
-        if matches!(self.page, Page::Accounts | Page::Proxies | Page::Inventory | Page::Market) {
+        if matches!(self.page, Page::Accounts | Page::Proxies | Page::Inventory | Page::Market | Page::Uu) {
             if let Some(error) = &self.broken {
                 ui.column().fill().p(24).gap(16).children(|ui| {
                     ui.title(entry.label);
@@ -187,12 +197,13 @@ impl ToolApp {
                 });
                 return;
             }
-            let Self { core, data, statuses, gcs, log, accounts, proxies, inventory, market, page, .. } = self;
+            let Self { core, data, statuses, gcs, log, accounts, proxies, inventory, market, uu, page, .. } = self;
             let mut cx = Cx { core, data, statuses, gcs, log };
             match page {
                 Page::Accounts => accounts.show(ui, &mut cx),
                 Page::Inventory => inventory.show(ui, &mut cx),
                 Page::Market => market.show(ui, &mut cx),
+                Page::Uu => uu.show(ui, &mut cx),
                 _ => proxies.show(ui, &mut cx),
             }
             return;
@@ -750,6 +761,51 @@ mod tests {
         app.page = Page::Market;
         app.market.put_sample("demo_user01", tab);
         Window::sized(app, theme, size)
+    }
+
+    #[test]
+    fn uu_page_shows_accounts_and_tokens() {
+        let (light, dark) = theme::themes();
+        let mut seen = Vec::new();
+        for (theme, size, look) in [
+            (light, SIZE, "light"),
+            (dark, (1640.0, 900.0), "wide"),
+            (light, (860.0, 560.0), "small"),
+            (light, (1300.0, 820.0), "usual"),
+        ] {
+            let mut app = sample();
+            app.page = Page::Uu;
+            app.uu.put_sample();
+            let mut window = Window::sized(app, theme, size);
+            let pixels = window.shot(&format!("uu-{look}"));
+            assert!(!seen.contains(&pixels));
+            seen.push(pixels);
+            if look == "light" {
+                window.open("uu-token");
+                assert!(!seen.contains(&window.shot("uu-token")));
+            }
+        }
+    }
+
+    #[test]
+    fn uu_switches_and_removal_work() {
+        let mut app = sample();
+        let token = store::UuToken::new("t", "7", "卖家", "", None);
+        app.core.store().save_uu_token(&token).unwrap();
+        app.core.store().save_uu_binding(&store::UuBinding::new("demo_user08", &token)).unwrap();
+        app.core.start_uu();
+        app.page = Page::Uu;
+        let mut window = Window::new(app, theme::themes().0);
+        window.click(711.0, 176.0);
+        assert!(window.app.core.store().uu_bindings().unwrap()[0].delivers(440));
+        window.click(711.0, 176.0);
+        assert!(!window.app.core.store().uu_bindings().unwrap()[0].delivers(440));
+        window.shot("uu-before-remove");
+        window.click(1030.0, 192.0);
+        window.shot("uu-remove");
+        assert_eq!(window.app.core.uu().accounts.len(), 1, "要先确认");
+        window.press(cpui::Key::Escape);
+        assert_eq!(window.app.core.uu().accounts.len(), 1);
     }
 
     #[test]

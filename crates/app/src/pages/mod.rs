@@ -6,6 +6,7 @@ pub mod list;
 pub mod market;
 pub mod proxies;
 pub mod stock;
+pub mod uu;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};

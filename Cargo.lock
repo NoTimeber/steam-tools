@@ -3532,6 +3532,7 @@ dependencies = [
  "store",
  "tokio",
  "tokio-util",
+ "uu",
  "windows-sys 0.61.2",
  "winresource",
 ]

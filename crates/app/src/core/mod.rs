@@ -5,6 +5,7 @@ pub mod inventory;
 pub mod market;
 mod online;
 pub mod pool;
+pub mod uu;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,7 @@ use crate::log::Level;
 use market::MarketEvent;
 use online::Live;
 use pool::Pool;
+use uu::UuEvent;
 
 /// 批量登录时账号之间隔多久
 const LOGIN_GAP: Duration = Duration::from_millis(500);
@@ -104,6 +106,7 @@ pub enum Event {
     /// 小图地址、图;下载失败是 None
     Icon(String, Option<Bitmap>),
     Market(MarketEvent),
+    Uu(UuEvent),
 }
 
 /// 名单里的一行,不带密码。
@@ -160,6 +163,7 @@ pub(crate) struct Shared {
     pool: Pool,
     live: Mutex<HashMap<String, Live>>,
     facts: Mutex<HashMap<String, Facts>>,
+    uu: uu::Board,
     sender: Sender<Event>,
     waker: OnceLock<Waker>,
 }
@@ -235,6 +239,7 @@ impl Core {
             pool: Pool::default(),
             live: Mutex::default(),
             facts: Mutex::default(),
+            uu: uu::Board::default(),
             sender,
             waker: OnceLock::new(),
         };

@@ -6,6 +6,7 @@
 |---|---|
 | `crates/app` | 界面和程序入口 |
 | `crates/steam` | Steam 连接、CS2 / TF2 的 GC 消息、库存和市场 |
+| `crates/uu` | 悠悠有品的接口:待发货、报价、上架改价、短信登录 |
 
 ```powershell
 cargo test --workspace      # 测试

@@ -37,36 +37,24 @@ pub fn ranges(wear: f64) -> Vec<(f64, f64)> {
 
 /// 查过的价留一会。
 #[derive(Default)]
-pub struct Pricer {
-    known: HashMap<(String, u64, u64), (i64, Instant)>,
-}
+pub struct Known(HashMap<(String, u64, u64), (i64, Instant)>);
 
-impl Pricer {
-    /// 给一件定价;市场上找不到参考价是 `None`。`query` 查某个模板、某段磨损的在售价。
-    pub async fn price<E>(
-        &mut self,
-        template: &str,
-        wear: f64,
-        query: impl AsyncFn(&str, (f64, f64)) -> Result<Vec<i64>, E>,
-    ) -> Result<Option<i64>, E> {
-        for range in ranges(wear) {
-            let key = (template.to_owned(), range.0.to_bits(), range.1.to_bits());
-            if let Some((price, _)) = self.known.get(&key).filter(|(_, at)| at.elapsed() < KEPT) {
-                return Ok(Some(*price));
-            }
-            if let Some(price) = price_of(&query(template, range).await?) {
-                self.known.insert(key, (price, Instant::now()));
-                return Ok(Some(price));
-            }
-        }
-        Ok(None)
+impl Known {
+    fn key(template: &str, range: (f64, f64)) -> (String, u64, u64) {
+        (template.to_owned(), range.0.to_bits(), range.1.to_bits())
+    }
+
+    pub fn get(&self, template: &str, range: (f64, f64)) -> Option<i64> {
+        self.0.get(&Self::key(template, range)).filter(|(_, at)| at.elapsed() < KEPT).map(|(price, _)| *price)
+    }
+
+    pub fn put(&mut self, template: &str, range: (f64, f64), price: i64) {
+        self.0.insert(Self::key(template, range), (price, Instant::now()));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-
     use super::*;
 
     #[test]
@@ -96,20 +84,11 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn found_prices_are_kept() {
-        let asked = RefCell::new(Vec::new());
-        let query = async |template: &str, range: (f64, f64)| {
-            asked.borrow_mut().push(format!("{template} {}-{}", range.0, range.1));
-            Ok::<_, String>(if range.1 >= 0.21 { vec![3100] } else { vec![] })
-        };
-        let mut pricer = Pricer::default();
-        assert_eq!(pricer.price("7", 0.16, query).await, Ok(Some(3100)));
-        assert_eq!(*asked.borrow(), ["7 0.15-0.18", "7 0.15-0.21"]);
-        assert_eq!(pricer.price("7", 0.17, query).await, Ok(Some(3100)));
-        assert_eq!(asked.borrow().len(), 3, "没货的那段重查,有价的不重查");
-        assert_eq!(pricer.price("7", 2.0, query).await, Ok(None));
-        let broken = async |_: &str, _: (f64, f64)| Err("限流".to_owned());
-        assert_eq!(pricer.price("8", 0.16, broken).await, Err("限流".to_owned()));
+    #[test]
+    fn found_prices_are_kept() {
+        let mut known = Known::default();
+        known.put("7", (0.15, 0.18), 3100);
+        assert_eq!(known.get("7", (0.15, 0.18)), Some(3100));
+        assert_eq!((known.get("7", (0.15, 0.21)), known.get("8", (0.15, 0.18))), (None, None));
     }
 }
