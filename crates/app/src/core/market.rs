@@ -250,7 +250,7 @@ impl Core {
     }
 
     /// 每个账号做一遍,同时最多 `at_once` 个。
-    fn for_each<T, F, W>(&mut self, items: Vec<T>, at_once: usize, work: W)
+    pub(super) fn for_each<T, F, W>(&mut self, items: Vec<T>, at_once: usize, work: W)
     where
         T: Send + 'static,
         F: Future<Output = ()> + Send + 'static,

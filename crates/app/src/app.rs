@@ -10,6 +10,7 @@ use crate::core::{Core, Event, Gc, Snapshot, Status};
 use crate::log::{Level, Log};
 use crate::logo;
 use crate::memory;
+use crate::pages::buygame::BuyGamePage;
 use crate::pages::list::{self, PAGES, Page};
 use crate::pages::uu::UuPage;
 use crate::pages::{Cx, accounts::AccountsPage, inventory::InventoryPage, market::MarketPage, proxies::ProxiesPage};
@@ -33,6 +34,7 @@ pub struct ToolApp {
     inventory: InventoryPage,
     market: MarketPage,
     uu: UuPage,
+    buygame: BuyGamePage,
     probing: bool,
     /// 数据打不开的原因;有的话账号和代理都不能用
     broken: Option<String>,
@@ -66,6 +68,7 @@ impl ToolApp {
             inventory: InventoryPage::default(),
             market: MarketPage::default(),
             uu: UuPage::default(),
+            buygame: BuyGamePage::default(),
             probing: false,
             broken,
             #[cfg(test)]
@@ -142,6 +145,10 @@ impl ToolApp {
                 let Self { core, data, statuses, gcs, log, market, .. } = self;
                 market.handle(event, &mut Cx { core, data, statuses, gcs, log });
             }
+            Event::BuyGame(event) => {
+                let Self { core, data, statuses, gcs, log, buygame, .. } = self;
+                buygame.handle(event, &mut Cx { core, data, statuses, gcs, log });
+            }
             Event::Inventory(..) => {
                 if let Event::Inventory(key, Ok(items)) = &event {
                     self.accounts.inventory_read(key, items.len());
@@ -189,7 +196,14 @@ impl ToolApp {
 
     fn content(&mut self, ui: &mut Ui<'_>) {
         let entry = list::find(self.page);
-        if matches!(self.page, Page::Accounts | Page::Proxies | Page::Inventory | Page::Market | Page::Uu) {
+        if self.page == Page::BuyGame && self.broken.is_none() {
+            let Self { core, data, statuses, gcs, log, buygame, .. } = self;
+            return buygame.show(ui, &mut Cx { core, data, statuses, gcs, log });
+        }
+        if matches!(
+            self.page,
+            Page::Accounts | Page::Proxies | Page::Inventory | Page::Market | Page::Uu | Page::BuyGame
+        ) {
             if let Some(error) = &self.broken {
                 ui.column().fill().p(24).gap(16).children(|ui| {
                     ui.title(entry.label);
@@ -862,6 +876,66 @@ mod tests {
         let mut window = with_market(light, 2, SIZE);
         window.click(1008.0, 224.0);
         assert!(plain != dimmed(&window, "market-remove-confirm"));
+    }
+
+    fn with_games(theme: Theme, size: (f32, f32)) -> Window {
+        let mut app = sample();
+        app.page = Page::BuyGame;
+        app.buygame.put_sample(&["demo_user01", "demo_user06"]);
+        Window::sized(app, theme, size)
+    }
+
+    #[test]
+    fn buying_games_shows_the_form_and_results() {
+        let (light, dark) = theme::themes();
+        let mut empty = Window::new(ToolApp::new(Store::in_memory()), light);
+        empty.app.page = Page::BuyGame;
+        empty.settle();
+        let mut seen = vec![empty.shot("buygame-empty")];
+        for (theme, size, look) in [(light, (1300.0, 820.0), "wide"), (dark, (1180.0, 1400.0), "tall")] {
+            let mut window = with_games(theme, size);
+            seen.push(window.shot(&format!("buygame-form-{look}")));
+            window.app.buygame.put_results(false);
+            window.app.buygame.put_hold("demo_user03");
+            window.settle();
+            seen.push(window.shot(&format!("buygame-results-{look}")));
+            window.app.buygame.put_results(true);
+            window.settle();
+            seen.push(window.shot(&format!("buygame-dry-{look}")));
+        }
+        let count = seen.len();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), count);
+    }
+
+    /// 查好价只会弹确认框,按回车是取消;点了确认才开始买。付款没等到结果的要单独留着。
+    #[test]
+    fn games_are_bought_only_after_a_yes() {
+        use crate::core::buygame::{GameEvent, Progress, State};
+
+        let mut window = with_games(theme::themes().0, (1300.0, 820.0));
+        let plain = window.shot("buygame-plain")[5];
+        window.app.buygame.put_price(&["demo_user01", "demo_user06"], 1499);
+        window.settle();
+        assert!(plain != window.shot("buygame-confirm")[5]);
+        window.press(cpui::Key::Enter);
+        assert_eq!((window.app.buygame.state(), window.shot("buygame-cancelled")[5]), ((0, 0), plain));
+
+        window.app.buygame.put_price(&["demo_user01"], 1499);
+        window.settle();
+        window.press(cpui::Key::Tab);
+        window.press(cpui::Key::Enter);
+        assert_eq!(window.app.buygame.state(), (1, 0));
+
+        let unsure = Progress { total: Some(1499), transaction: "9001".into(), state: State::Unsure("超时".into()) };
+        window.app.handle(Event::BuyGame(GameEvent::Progress("demo_user01".into(), unsure)));
+        assert_eq!(window.app.buygame.state(), (1, 1));
+        let checked = |result| Event::BuyGame(GameEvent::Checked("9001".into(), result));
+        window.app.handle(checked(Err("没连上".into())));
+        assert_eq!(window.app.buygame.state(), (1, 1), "没查成的还要留着");
+        window.app.handle(checked(Ok(steam::checkout::Paid::Done)));
+        assert_eq!(window.app.buygame.state(), (1, 0));
     }
 
     #[test]

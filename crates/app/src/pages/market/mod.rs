@@ -102,7 +102,7 @@ fn minute(time: i64) -> String {
 }
 
 /// 行高 40 的表格放下这么多行要多高:表头和行一样高,再加边框。
-fn table_height(rows: usize) -> f32 {
+pub fn table_height(rows: usize) -> f32 {
     40.0 * (rows + 1) as f32 + 4.0
 }
 

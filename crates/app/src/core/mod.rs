@@ -1,5 +1,6 @@
 //! 界面背后的部分:数据、账号的登录任务、代理、手机确认。网络操作在 tokio 里跑,结果经通道送回界面。
 
+pub mod buygame;
 mod history;
 pub mod inventory;
 pub mod market;
@@ -26,6 +27,7 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::sync::Semaphore;
 
 use crate::log::Level;
+use buygame::GameEvent;
 use market::MarketEvent;
 use online::Live;
 use pool::Pool;
@@ -107,6 +109,7 @@ pub enum Event {
     Icon(String, Option<Bitmap>),
     Market(MarketEvent),
     Uu(UuEvent),
+    BuyGame(GameEvent),
 }
 
 /// 名单里的一行,不带密码。

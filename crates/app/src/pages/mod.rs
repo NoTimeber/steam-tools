@@ -1,6 +1,7 @@
 //! 各个页面,和它们共用的东西。
 
 pub mod accounts;
+pub mod buygame;
 pub mod inventory;
 pub mod list;
 pub mod market;
