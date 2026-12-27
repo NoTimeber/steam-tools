@@ -113,6 +113,7 @@ impl ProfilePage {
     }
 
     pub fn show_library(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
+        self.shown = true;
         if self.loaded.is_none() {
             self.load_library(ui, cx);
         }
@@ -302,7 +303,7 @@ impl ProfilePage {
         if found.is_empty() {
             ui.empty("没有符合条件的").icon(IconName::Search).children(|_| {});
         } else if field == AVATAR {
-            self.gallery(ui, cx, &found);
+            self.gallery(ui, &found);
         } else {
             self.shelf_table(ui, &found);
         }
@@ -378,17 +379,16 @@ impl ProfilePage {
         }
     }
 
-    fn gallery(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, found: &[&str]) {
+    fn gallery(&mut self, ui: &mut Ui<'_>, found: &[&str]) {
         let pages = found.len().div_ceil(PER_PAGE);
         self.shelf.page = self.shelf.page.min(pages - 1);
         let shown: Vec<&str> = found.iter().skip(self.shelf.page * PER_PAGE).take(PER_PAGE).copied().collect();
-        self.need_thumbs(cx, shown.iter().map(PathBuf::from).collect());
         let mut clicked = None;
         ui.scroll().fill().children(|ui| {
             ui.flow().w_fill().gap(10).children(|ui| {
                 let (accent, danger) = (ui.theme().accent, ui.theme().danger);
                 for item in shown {
-                    let picture = self.thumbs.get(&PathBuf::from(item)).and_then(Option::as_ref);
+                    let picture = self.thumbs.get(item.as_ref());
                     let name = label(AVATAR, item);
                     let tip = match picture {
                         Some(Err(error)) => error.clone(),

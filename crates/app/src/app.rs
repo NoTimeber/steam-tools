@@ -317,6 +317,7 @@ impl App for ToolApp {
             self.sidebar(ui);
             ui.vertical_separator();
             self.content(ui);
+            self.accounts.tidy(&mut self.core);
         });
         self.log.show(ui);
     }
@@ -1289,8 +1290,23 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         window.shot("library-sharp");
-        std::fs::remove_dir_all(&folder).unwrap();
         assert!(black(&window) >= 72 * 144, "竖线糊了:{}", black(&window));
+        let thumbs = |window: &mut Window| window.app.accounts.open_profile().thumbs();
+        assert_eq!(thumbs(&mut window), 8);
+        // 离开页面就放掉,回来再读
+        window.app.page = Page::Settings;
+        window.settle();
+        assert_eq!(thumbs(&mut window), 0);
+        window.app.page = Page::Library;
+        for _ in 0..200 {
+            window.settle();
+            if black(&window) >= 72 * 144 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(black(&window) >= 72 * 144, "回来没有重新读");
     }
 
     #[test]

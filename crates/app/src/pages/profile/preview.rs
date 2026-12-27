@@ -215,7 +215,7 @@ impl ProfilePage {
                 return;
             }
             ui.text("→").muted();
-            let shown = path.and_then(|path| self.thumbs.get(path)).and_then(Option::as_ref);
+            let shown = path.and_then(|path| self.thumbs.get(path));
             let tip = match (shown, path) {
                 (Some(Err(error)), _) => error.clone(),
                 (_, Some(path)) => file_name(path),
@@ -225,7 +225,7 @@ impl ProfilePage {
         });
     }
 
-    pub(super) fn edit_dialog(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
+    pub(super) fn edit_dialog(&mut self, ui: &mut Ui<'_>) {
         if !ui.is_dialog_open(EDIT) {
             return;
         }
@@ -242,7 +242,7 @@ impl ProfilePage {
                 });
                 toggle(ui, "头像", &mut form.want.avatar, |ui, path| {
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
-                        let shown = thumbs.get(path).and_then(Option::as_ref).and_then(|shown| shown.as_ref().ok());
+                        let shown = thumbs.get(path).and_then(|shown| shown.as_ref().ok());
                         thumb(ui, shown, 48.0, "");
                         let options: Vec<_> =
                             library.avatars.iter().map(|path| (path.clone(), file_name(path))).collect();
@@ -272,7 +272,6 @@ impl ProfilePage {
                 save = ui.button("确定").primary().clicked();
             });
         });
-        let picked = form.want.avatar.clone().filter(|path| !path.as_os_str().is_empty());
         if save {
             let want = &mut form.want;
             want.name = want.name.take().map(|name| name.trim().to_owned());
@@ -293,7 +292,6 @@ impl ProfilePage {
                 Err(error) => form.error = error,
             }
         }
-        self.need_thumbs(cx, picked.into_iter().collect());
     }
 }
 

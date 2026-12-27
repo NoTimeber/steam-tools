@@ -75,12 +75,6 @@ impl ProfilePage {
         if self.save_library(ui, cx) {
             ui.toast(format_args!("资料库加了 {added} 张头像")).success();
         }
-        self.show_avatars(cx);
-    }
-
-    fn show_avatars(&mut self, cx: &mut Cx<'_>) {
-        let paths = self.library.avatars.iter().take(SHOWN).cloned().collect();
-        self.need_thumbs(cx, paths);
     }
 
     /// 「从资料库分配」时卡片里的内容。
@@ -178,7 +172,7 @@ impl ProfilePage {
         ui.flow().w_fill().gap(6).children(|ui| {
             for path in self.library.avatars.iter().take(SHOWN) {
                 let name = file_name(path);
-                let shown = self.thumbs.get(path).and_then(Option::as_ref);
+                let shown = self.thumbs.get(path);
                 let tip = match shown {
                     Some(Err(error)) => format!("{error}（点一下从资料库拿掉）"),
                     _ => format!("{name}（点一下从资料库拿掉，不删文件）"),
@@ -205,7 +199,6 @@ impl ProfilePage {
         if let Some(path) = removed {
             self.take_out(AVATAR, &[path.to_string_lossy().into_owned()].into());
             self.save_library(ui, cx);
-            self.show_avatars(cx);
         }
     }
 

@@ -5,8 +5,8 @@ mod library;
 mod plan;
 mod preview;
 mod shelf;
+mod thumbs;
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -16,12 +16,14 @@ use store::{ProfileLibrary, account_key};
 use tokio_util::sync::CancellationToken;
 
 use super::Cx;
+use crate::core::Core;
 use crate::core::profile::{Job, Look, ProfileEvent, State, Want, saved_thumb};
 use crate::log::Level;
 use library::ListForm;
 use plan::{AVATAR, COUNTRY, Fill, LABELS, NAME, SUMMARY, Same};
 use preview::EditForm;
 use shelf::Shelf;
+use thumbs::Thumbs;
 
 use crate::core::art::Style;
 
@@ -29,9 +31,6 @@ const PICTURES: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
 const CONFIRM: &str = "profile-start";
 const RESTORE: &str = "profile-restore";
 const GAPS: [(u64, &str); 4] = [(3, "间隔 3 秒"), (5, "间隔 5 秒"), (10, "间隔 10 秒"), (30, "间隔 30 秒")];
-
-/// 图片位置 → 小图;没有的在读,错误是打不开的原因。
-type Thumbs = HashMap<PathBuf, Option<Result<Bitmap, String>>>;
 
 /// 一个要改的账号。
 struct Line {
@@ -84,6 +83,8 @@ pub struct ProfilePage {
     make_style: Style,
     list: ListForm,
     thumbs: Thumbs,
+    /// 这一遍画了这个页面
+    shown: bool,
     lines: Vec<Line>,
     /// 开始修改后存进资料库的「下次从哪开始」
     next: [usize; 4],
@@ -113,7 +114,8 @@ impl Default for ProfilePage {
             make_english: false,
             make_style: Style::default(),
             list: ListForm::default(),
-            thumbs: Thumbs::new(),
+            thumbs: Thumbs::default(),
+            shown: false,
             lines: Vec::new(),
             next: [0; 4],
             edit: EditForm::default(),
@@ -165,8 +167,6 @@ impl ProfilePage {
         self.names = names;
         self.look_for_backups(cx);
         self.load_library(ui, cx);
-        let paths = self.library.avatars.iter().take(library::SHOWN).cloned().collect();
-        self.need_thumbs(cx, paths);
     }
 
     fn load_library(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
@@ -193,16 +193,14 @@ impl ProfilePage {
         }
     }
 
-    fn need_thumbs(&mut self, cx: &mut Cx<'_>, paths: Vec<PathBuf>) {
-        let mut wanted = Vec::new();
-        for path in paths {
-            if !self.thumbs.contains_key(&path) {
-                self.thumbs.insert(path.clone(), None);
-                wanted.push(path);
-            }
+    /// 每画完一遍调一次:去读画到的小图,离开了这个页面就把小图都放掉。
+    pub fn tidy(&mut self, core: &mut Core) {
+        if !std::mem::take(&mut self.shown) {
+            return self.thumbs.clear();
         }
+        let wanted = self.thumbs.tidy();
         if !wanted.is_empty() {
-            cx.core.load_thumbs(wanted);
+            core.load_thumbs(wanted);
         }
     }
 
@@ -232,7 +230,7 @@ impl ProfilePage {
                     line.old = Some(result);
                 }
             }
-            ProfileEvent::Thumb(path, result) => drop(self.thumbs.insert(path, Some(result))),
+            ProfileEvent::Thumb(path, result) => self.thumbs.put(&path, result),
             ProfileEvent::Made(made, error) => self.made(made, error, cx),
             ProfileEvent::Progress(run, key, state) => {
                 if run == self.run {
@@ -292,8 +290,6 @@ impl ProfilePage {
         self.run = 0;
         self.stop.cancel();
         self.stop = CancellationToken::new();
-        let paths = self.lines.iter().filter_map(|line| line.want.avatar.clone()).collect();
-        self.need_thumbs(cx, paths);
         cx.core.read_profiles(self.lines.iter().map(|line| line.name.clone()).collect(), &self.stop);
     }
 
@@ -343,20 +339,20 @@ impl ProfilePage {
     }
 
     pub fn show(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
+        self.shown = true;
         self.files(ui, cx);
         match self.step {
             Step::Fill => self.fill_view(ui, cx),
             Step::Preview => self.preview_view(ui, cx),
         }
         self.list_dialog(ui, cx);
-        self.edit_dialog(ui, cx);
+        self.edit_dialog(ui);
     }
 
     fn files(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
         self.library_files(ui, cx);
         for (key, for_all) in [("profile-same-avatar", true), ("profile-line-avatar", false)] {
             if let Some([path]) = ui.file_dialog_result(key).map(<[PathBuf]>::to_vec).as_deref() {
-                self.need_thumbs(cx, vec![path.clone()]);
                 if for_all {
                     self.same.avatar = Some(path.clone());
                 } else {
@@ -433,7 +429,7 @@ impl ProfilePage {
             }
             AVATAR => {
                 ui.row().w_fill().gap(10).items_center().children(|ui| {
-                    let shown = same.avatar.as_ref().and_then(|path| self.thumbs.get(path)).and_then(Option::as_ref);
+                    let shown = same.avatar.as_ref().and_then(|path| self.thumbs.get(path));
                     thumb(ui, shown.and_then(|shown| shown.as_ref().ok()), 48.0, "");
                     if ui.button("选图片…").icon(IconName::Image).outline().clicked() {
                         pick_picture(ui, "profile-same-avatar");
@@ -489,8 +485,12 @@ impl ProfilePage {
                 Some(color) => Ok(Bitmap::from_rgba(64, 64, color.repeat(64 * 64)).unwrap()),
                 None => Err("4.png：图片坏了，打不开".to_owned()),
             };
-            self.thumbs.insert(path.clone(), Some(shown));
+            self.thumbs.sample(path.clone(), shown);
         }
+    }
+
+    pub fn thumbs(&self) -> usize {
+        self.thumbs.len()
     }
 
     pub fn put_old(&mut self, key: &str, old: Result<Look, String>) {

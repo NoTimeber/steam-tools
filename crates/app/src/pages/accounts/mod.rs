@@ -13,7 +13,7 @@ use store::{ExportRow, accounts_to_csv};
 
 use super::Cx;
 use super::profile::ProfilePage;
-use crate::core::{Event, Row, Status};
+use crate::core::{Core, Event, Row, Status};
 use crate::money;
 use detail::DetailView;
 use dialogs::{Confirming, CsvPlan, NewGroup, OldCopy, ProxyForm, TextImport};
@@ -110,6 +110,11 @@ impl AccountsPage {
     pub fn open_account(&mut self, key: &str, log: bool) {
         self.view = View::Account(key.to_owned());
         self.detail.show_log(log);
+    }
+
+    /// 每画完一遍调一次。
+    pub fn tidy(&mut self, core: &mut Core) {
+        self.profile.tidy(core);
     }
 
     /// 侧边栏的「资料库」;和「设置个人资料」共用一份。

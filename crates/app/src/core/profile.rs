@@ -21,6 +21,8 @@ const AT_ONCE: usize = 2;
 const AVATAR: u32 = 184;
 /// 界面上的小图也留这么大,画的时候才缩:高分屏上 72 个点的格子有 144 个像素甚至更多
 const THUMB: u32 = AVATAR;
+/// 还原列表里的原头像每个账号一张,一直留着,只画 36 个点,不用那么大
+const SAVED: u32 = 96;
 const FILE_MAX: u64 = 20 * 1024 * 1024;
 /// 连着几个账号被限流就不往下改了
 const LIMITED_MAX: u32 = 2;
@@ -428,7 +430,7 @@ pub(super) fn to_png(image: &Bitmap) -> Result<Vec<u8>, String> {
 /// 存下的原头像做成小图。
 pub fn saved_thumb(backup: &ProfileBackup) -> Option<Bitmap> {
     let bytes = BASE64_STANDARD.decode(backup.avatar.as_ref()?).ok()?;
-    square(&decode(&bytes).ok()?, THUMB).ok()
+    square(&decode(&bytes).ok()?, SAVED).ok()
 }
 
 #[cfg(test)]
