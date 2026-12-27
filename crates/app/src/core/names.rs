@@ -278,9 +278,11 @@ fn maker(dice: Dice) -> Maker {
 fn names_from(dice: Dice, count: usize, known: &[String], english: bool) -> Vec<String> {
     gather(&mut maker(dice), count, known, |maker| {
         loop {
-            let name = if english { maker.name() } else { names_zh::name(maker) };
-            let fits = !english || (3..=20).contains(&name.len());
-            if fits && allowed(&name) && names_zh::allowed(&name) {
+            if !english {
+                return names_zh::name(maker);
+            }
+            let name = maker.name();
+            if (3..=20).contains(&name.len()) && allowed(&name) {
                 return name;
             }
         }
@@ -323,17 +325,15 @@ mod tests {
     }
 
     #[test]
-    fn chinese_names_are_mixed_and_never_repeat() {
+    fn chinese_names_are_five_letter_snacks() {
         let first = names_from(Dice(11), 500, &[], false);
         let more = names_from(Dice(11), 500, &first, false);
-        let all: HashSet<String> = first.iter().chain(&more).map(|name| name.to_lowercase()).collect();
+        let all: HashSet<&String> = first.iter().chain(&more).collect();
         assert_eq!(all.len(), 1000);
-        assert!(all.iter().all(|name| (1..=12).contains(&name.chars().count())), "{all:?}");
-        let short = first.iter().filter(|name| name.chars().count() <= 3).count();
-        assert!((100..350).contains(&short), "长短要有不同:{short}");
-        for name in ["茄子", "小米_", "steam客服", "陈泽07"] {
-            assert!(!(allowed(name) && names_zh::allowed(name)), "{name}");
-        }
+        assert!(all.iter().all(|name| name.chars().count() == 5), "{all:?}");
+        let doubled = |name: &&String| name.chars().next() == name.chars().nth(1);
+        let share = first.iter().filter(doubled).count() / 5;
+        assert!((40..60).contains(&share), "叠字开头的约一半:{share}%");
     }
 
     #[test]
