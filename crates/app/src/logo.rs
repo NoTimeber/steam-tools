@@ -1,48 +1,40 @@
-//! 应用图标:人像的身体是一只工具箱(原创图形)。
+//! 应用图标:一叠账号卡片(原创图形)。
 //! 界面里用矢量画,窗口图标和 exe 图标用同一组形状光栅化(build.rs 也引用这个文件)。
 
-/// 形状都画在 32×32 的格子里
-pub const GRID: f32 = 32.0;
+/// 形状都画在 64×64 的格子里
+pub const GRID: f32 = 64.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ink {
-    /// 琥珀色底板
-    Plate,
-    /// 白色图案
-    Mark,
-}
+/// 底板的圆角
+pub const PLATE_RADIUS: f32 = 15.0;
+/// 底板从左上到右下的渐变
+pub const PLATE_RGB: [u32; 2] = [0x6366f1, 0x2563eb];
 
-/// 圆角矩形,上下两边的圆角可以不同
+/// 圆角矩形
 #[derive(Debug, Clone, Copy)]
 pub struct Shape {
     pub x: f32,
     pub y: f32,
     pub w: f32,
     pub h: f32,
-    pub top: f32,
-    pub bottom: f32,
-    pub ink: Ink,
+    pub radius: f32,
+    pub rgb: u32,
+    pub alpha: f32,
 }
 
-const fn shape(x: f32, y: f32, w: f32, h: f32, top: f32, bottom: f32, ink: Ink) -> Shape {
-    Shape { x, y, w, h, top, bottom, ink }
+const fn shape(x: f32, y: f32, w: f32, h: f32, radius: f32, rgb: u32, alpha: f32) -> Shape {
+    Shape { x, y, w, h, radius, rgb, alpha }
 }
 
-pub const PLATE_RGB: u32 = 0xd97706;
-pub const MARK_RGB: u32 = 0xffffff;
-
-/// 从下往上叠
+/// 底板上的图案,从下往上叠
 pub const SHAPES: [Shape; 6] = [
-    shape(0.0, 0.0, 32.0, 32.0, 9.0, 9.0, Ink::Plate),
-    // 头
-    shape(11.75, 5.0, 8.5, 8.5, 4.25, 4.25, Ink::Mark),
-    // 肩膀和箱体
-    shape(6.0, 15.0, 20.0, 12.0, 6.5, 2.5, Ink::Mark),
-    // 箱盖的缝
-    shape(6.0, 20.0, 20.0, 1.5, 0.0, 0.0, Ink::Plate),
-    // 锁扣
-    shape(12.75, 18.0, 6.5, 5.5, 1.75, 1.75, Ink::Plate),
-    shape(14.25, 19.25, 3.5, 3.0, 0.75, 0.75, Ink::Mark),
+    // 后面两张卡片
+    shape(20.0, 11.0, 24.0, 20.0, 5.0, 0xffffff, 0.35),
+    shape(15.5, 17.0, 33.0, 24.0, 6.0, 0xffffff, 0.6),
+    // 最前面的卡片:头像和两行字
+    shape(11.0, 24.0, 42.0, 29.0, 7.0, 0xffffff, 1.0),
+    shape(17.0, 33.0, 11.0, 11.0, 5.5, 0x4f46e5, 1.0),
+    shape(32.0, 33.0, 14.0, 4.0, 2.0, 0x4f46e5, 1.0),
+    shape(32.0, 40.5, 9.0, 4.0, 2.0, 0xa5b4fc, 1.0),
 ];
 
 impl Shape {
@@ -53,10 +45,17 @@ impl Shape {
         if left < 0.0 || top < 0.0 || right < 0.0 || bottom < 0.0 {
             return false;
         }
-        let radius = if top < self.h / 2.0 { self.top } else { self.bottom };
-        let (dx, dy) = (radius - left.min(right), radius - top.min(bottom));
-        dx <= 0.0 || dy <= 0.0 || dx * dx + dy * dy <= radius * radius
+        let (dx, dy) = (self.radius - left.min(right), self.radius - top.min(bottom));
+        dx <= 0.0 || dy <= 0.0 || dx * dx + dy * dy <= self.radius * self.radius
     }
+}
+
+fn channels(rgb: u32) -> [f32; 3] {
+    [16, 8, 0].map(|shift| (rgb >> shift & 0xff) as f32)
+}
+
+fn mix(from: [f32; 3], to: [f32; 3], amount: f32) -> [f32; 3] {
+    std::array::from_fn(|i| from[i] + (to[i] - from[i]) * amount)
 }
 
 /// 画成 size×size 的 RGBA(每个像素 8×8 次采样抗锯齿)
@@ -64,22 +63,28 @@ impl Shape {
 pub fn rasterize(size: u32) -> Vec<u8> {
     const SAMPLES: u32 = 8;
     let step = GRID / (size * SAMPLES) as f32;
+    let plate = shape(0.0, 0.0, GRID, GRID, PLATE_RADIUS, 0, 1.0);
+    let [from, to] = PLATE_RGB.map(channels);
     let mut out = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
         for x in 0..size {
-            let (mut sum, mut hits) = ([0u32; 3], 0u32);
+            let (mut sum, mut hits) = ([0.0f32; 3], 0u32);
             for sample in 0..SAMPLES * SAMPLES {
                 let px = ((x * SAMPLES + sample % SAMPLES) as f32 + 0.5) * step;
                 let py = ((y * SAMPLES + sample / SAMPLES) as f32 + 0.5) * step;
-                if let Some(shape) = SHAPES.iter().rev().find(|shape| shape.contains(px, py)) {
-                    let rgb = if shape.ink == Ink::Plate { PLATE_RGB } else { MARK_RGB };
-                    for (total, shift) in sum.iter_mut().zip([16, 8, 0]) {
-                        *total += rgb >> shift & 0xff;
-                    }
-                    hits += 1;
+                if !plate.contains(px, py) {
+                    continue;
                 }
+                let mut color = mix(from, to, (px + py) / (GRID * 2.0));
+                for shape in SHAPES.iter().filter(|shape| shape.contains(px, py)) {
+                    color = mix(color, channels(shape.rgb), shape.alpha);
+                }
+                for (total, value) in sum.iter_mut().zip(color) {
+                    *total += value;
+                }
+                hits += 1;
             }
-            out.extend(sum.map(|total| total.checked_div(hits).unwrap_or(0) as u8));
+            out.extend(sum.map(|total| (total / hits.max(1) as f32).round() as u8));
             out.push((hits * 255 / (SAMPLES * SAMPLES)) as u8);
         }
     }

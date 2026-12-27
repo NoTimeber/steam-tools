@@ -3,12 +3,12 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use cpui::{App, Appearance, Color, Corners, IconName, Rect, Ui};
+use cpui::{App, Appearance, Color, ColorStop, GradientShape, IconName, Rect, Ui};
 use store::Store;
 
 use crate::core::{Core, Event, Snapshot, Status};
 use crate::log::{Level, Log};
-use crate::logo::{self, Ink};
+use crate::logo;
 use crate::memory;
 use crate::pages::list::{self, PAGES, Page};
 use crate::pages::{Cx, accounts::AccountsPage, proxies::ProxiesPage};
@@ -206,12 +206,13 @@ impl ToolApp {
 fn brand(ui: &mut Ui<'_>, size: f32) {
     let scale = size / logo::GRID;
     ui.canvas(size, size).pointer_events_none().paint(|p| {
+        let [from, to] = logo::PLATE_RGB.map(Color::hex);
+        let plate = [ColorStop::new(from, 0.0), ColorStop::new(to, 1.0)];
+        let radius = logo::PLATE_RADIUS * scale;
+        p.fill_gradient(Rect::new(0.0, 0.0, size, size), radius, GradientShape::Linear(135.0), &plate);
         for shape in &logo::SHAPES {
             let rect = Rect::new(shape.x * scale, shape.y * scale, shape.w * scale, shape.h * scale);
-            let (top, bottom) = (shape.top * scale, shape.bottom * scale);
-            let corners = Corners { top_left: top, top_right: top, bottom_right: bottom, bottom_left: bottom };
-            let rgb = if shape.ink == Ink::Plate { logo::PLATE_RGB } else { logo::MARK_RGB };
-            p.rounded(rect, corners, Color::hex(rgb));
+            p.rounded(rect, shape.radius * scale, Color::hex(shape.rgb).alpha(shape.alpha));
         }
     });
 }
