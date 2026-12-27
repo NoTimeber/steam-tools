@@ -1,17 +1,20 @@
 //! 登录一个账号并守着这条连接。
 
 use std::collections::VecDeque;
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 use std::pin::Pin;
 use std::time::Duration;
 
+use bytes::BytesMut;
+use futures_util::stream::BoxStream;
 use futures_util::{Stream, StreamExt};
 use steam_vent::auth::{
     AuthConfirmationHandler, ConfirmationAction, ConfirmationMethod, NullGuardDataStore,
     UserProvidedAuthConfirmationHandler,
 };
+use steam_vent::message::{EncodableMessage, MalformedBody, MessageBodyError};
 use steam_vent::{
-    Connection, ConnectionError, ConnectionTrait, EResult, LoginError, NetMessageHeader, NetworkError,
+    Connection, ConnectionError, ConnectionTrait, EResult, LoginError, NetMessage, NetMessageHeader, NetworkError,
     ReadonlyConnection,
 };
 use steam_vent_proto::enums_clientserver::EMsg;
@@ -24,10 +27,13 @@ use steam_vent_proto::steammessages_clientserver_login::{
     CMsgClientAccountInfo, CMsgClientLogOff, CMsgClientLoggedOff,
 };
 use tokio::time::{Instant, sleep_until, timeout};
+use tokio_util::sync::CancellationToken;
 
 use crate::cm;
 use crate::cs2::{self, Change};
 use crate::gc::{self, FromGc, Game, GcPacket, ToGc};
+use crate::shop::major::Tokens;
+use crate::shop::{AuthRequest, Line, Wallet};
 use crate::transport::{ConnectError, Link, Proxy, connect};
 
 /// 登录时报给 Steam 的机器名(steam-vent 里写死的)
@@ -153,6 +159,8 @@ pub enum Event {
     Cs2(Change),
     /// TF2 GC 连上了 / 断了(会自己重连)
     Tf2(bool),
+    /// Major 代币有变
+    Tokens(Tokens),
     /// 被 Steam 登出
     LoggedOff(Failure),
     /// 连接断了
@@ -173,6 +181,7 @@ pub struct Online {
     playing: Option<Game>,
     /// 还没连上 GC 时:下次什么时候打招呼、之后隔多久
     hello: Option<(Instant, Duration)>,
+    tokens: Tokens,
     pending: VecDeque<Event>,
 }
 
@@ -216,8 +225,8 @@ pub async fn log_in(account: &str, credentials: Credentials, proxy: Option<&Prox
             result = login => result?,
             () = closed.cancelled() => return Err(Failure::new(FailKind::Network, "登录途中连接断了")),
         };
-        let (hello, pending) = (None, VecDeque::new());
-        Ok(Online { connection, link, profile, wallet, logged_off, from_gc, playing: None, hello, pending })
+        let (hello, tokens, pending) = (None, Tokens::default(), VecDeque::new());
+        Ok(Online { connection, link, profile, wallet, logged_off, from_gc, playing: None, hello, tokens, pending })
     };
     timeout(LOGIN_TIMEOUT, work).await.unwrap_or_else(|_| Err(Failure::new(FailKind::Network, "登录超时")))
 }
@@ -288,14 +297,8 @@ impl Online {
         else {
             return;
         };
-        let header = NetMessageHeader {
-            session_id: self.connection.session_id(),
-            steam_id: self.connection.steam_id(),
-            source_app_id: Some(game.app_id()),
-            ..NetMessageHeader::default()
-        };
         // 发不出去说明连接断了,另外会知道
-        let _ = self.connection.raw_send(header, ToGc(message)).await;
+        let _ = self.connection.raw_send(gc_header(&self.connection, game), ToGc(message)).await;
     }
 
     fn heard_from_gc(&mut self, message: &FromGc) {
@@ -306,6 +309,10 @@ impl Online {
         }
         if self.playing == Some(Game::Tf2) {
             return self.heard_from_tf2(&packet);
+        }
+        // 排在“连上了”前面:等 GC 的人一连上就能看到代币
+        if self.tokens.follow(&packet) {
+            self.pending.push_back(Event::Tokens(self.tokens.clone()));
         }
         // 解不开的消息当没收到:等不到回应的那边会超时
         for change in cs2::read(&packet).unwrap_or_default() {
@@ -368,10 +375,134 @@ impl Online {
         }
     }
 
+    /// 给别的任务用的线路:能发 GC 消息、听回应、同意扣款。
+    pub fn wire(&self) -> Wire {
+        Wire { connection: self.connection.clone(), closed: self.link.closed.clone() }
+    }
+
     pub async fn log_off(self) {
         // 连不上也无所谓,丢掉连接 Steam 过会自己会发现
         let _ = timeout(Duration::from_secs(3), self.connection.send(CMsgClientLogOff::new())).await;
     }
+}
+
+fn gc_header(connection: &Connection, game: Game) -> NetMessageHeader {
+    NetMessageHeader {
+        session_id: connection.session_id(),
+        steam_id: connection.steam_id(),
+        source_app_id: Some(game.app_id()),
+        ..NetMessageHeader::default()
+    }
+}
+
+/// 从在线账号分出来的线路,可以交给别的任务;账号登出或掉线后就不能用了。
+#[derive(Clone)]
+pub struct Wire {
+    connection: Connection,
+    closed: CancellationToken,
+}
+
+impl Wire {
+    /// 从现在起收到的这种消息,断线时结束。
+    fn listen<T: NetMessage + 'static, R: Send + 'static>(
+        &self,
+        pick: impl Fn(T) -> Option<R> + Send + Clone + 'static,
+    ) -> BoxStream<'static, R> {
+        let messages = self.connection.on::<T>();
+        messages
+            .filter_map(move |message| std::future::ready(message.ok().and_then(&pick)))
+            .take_until(self.closed.clone().cancelled_owned())
+            .boxed()
+    }
+}
+
+impl Line for Wire {
+    async fn send(&self, game: Game, kind: u32, body: Vec<u8>) -> Result<(), String> {
+        let message = gc::encode(game.app_id(), kind, gc::JOB_NONE, &body).map_err(|error| error.to_string())?;
+        let sent = self.connection.raw_send(gc_header(&self.connection, game), ToGc(message)).await;
+        sent.map_err(|error| format!("发给 GC 没成功：{error}"))
+    }
+
+    fn packets(&self) -> BoxStream<'static, GcPacket> {
+        self.listen(|message: FromGc| gc::decode(&message.0).ok())
+    }
+
+    fn auth_requests(&self) -> BoxStream<'static, AuthRequest> {
+        self.listen(|message: AuthRequestMessage| Some(message.0))
+    }
+
+    async fn authorize(&self, trans_id: u64) -> Result<u32, String> {
+        let reply: AuthorizeReply =
+            self.connection.job(Authorize { trans_id }).await.map_err(|error| error.to_string())?;
+        Ok(reply.0)
+    }
+
+    fn wallets(&self) -> BoxStream<'static, Wallet> {
+        self.listen(|info: CMsgClientWalletInfoUpdate| {
+            Some(Wallet {
+                has_wallet: info.has_wallet(),
+                cents: info.balance64.unwrap_or_else(|| i64::from(info.balance())),
+                currency: i64::from(info.currency()),
+            })
+        })
+    }
+}
+
+fn malformed(kind: EMsg, text: &str) -> MalformedBody {
+    MalformedBody::new(kind, MessageBodyError::Other(text.to_owned()))
+}
+
+/// ClientMicroTxnAuthRequest,不是 protobuf。
+#[derive(Debug)]
+struct AuthRequestMessage(AuthRequest);
+
+impl EncodableMessage for AuthRequestMessage {
+    fn read_body(data: BytesMut, _header: &NetMessageHeader) -> Result<Self, MalformedBody> {
+        AuthRequest::parse(&data).map(Self).map_err(|error| malformed(Self::KIND, &error.to_string()))
+    }
+}
+
+impl NetMessage for AuthRequestMessage {
+    type KindEnum = EMsg;
+    const KIND: EMsg = EMsg::k_EMsgClientMicroTxnAuthRequest;
+}
+
+/// ClientMicroTxnAuthorize:扣款编号 u64 + 同意 u32。
+#[derive(Debug)]
+pub(crate) struct Authorize {
+    pub(crate) trans_id: u64,
+}
+
+impl EncodableMessage for Authorize {
+    fn write_body<W: Write>(&self, mut writer: W) -> Result<(), std::io::Error> {
+        writer.write_all(&self.trans_id.to_le_bytes())?;
+        writer.write_all(&1_u32.to_le_bytes())
+    }
+
+    fn encode_size(&self) -> usize {
+        12
+    }
+}
+
+impl NetMessage for Authorize {
+    type KindEnum = EMsg;
+    const KIND: EMsg = EMsg::k_EMsgClientMicroTxnAuthorize;
+}
+
+/// ClientMicroTxnAuthorizeResponse 开头的结果码。
+#[derive(Debug)]
+struct AuthorizeReply(u32);
+
+impl EncodableMessage for AuthorizeReply {
+    fn read_body(data: BytesMut, _header: &NetMessageHeader) -> Result<Self, MalformedBody> {
+        let result = data.first_chunk().ok_or_else(|| malformed(Self::KIND, "太短"))?;
+        Ok(Self(u32::from_le_bytes(*result)))
+    }
+}
+
+impl NetMessage for AuthorizeReply {
+    type KindEnum = EMsg;
+    const KIND: EMsg = EMsg::k_EMsgClientMicroTxnAuthorizeResponse;
 }
 
 /// 24 位十六进制的随机 sessionid。

@@ -1,6 +1,6 @@
 //! 每个登录中的账号一个任务:登录、守着连接、掉线重连、定时换网页 cookie。
 
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
 use base64::Engine;
@@ -9,11 +9,11 @@ use chrono::{DateTime, Local, TimeZone};
 use serde::Deserialize;
 use steam::cs2::{Change, Extras};
 use steam::gc::Game;
-use steam::session::{Credentials, Event as Remote, FailKind, Failure, Online, log_in};
+use steam::session::{Credentials, Event as Remote, FailKind, Failure, Online, Wire, log_in};
 use steam::totp;
 use store::{Session, account_key};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, oneshot};
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 
@@ -32,6 +32,7 @@ const RECONNECT_MAX: Duration = Duration::from_secs(600);
 const RECONNECT_TRIES: u32 = 6;
 const WEB_REFRESH: Duration = Duration::from_secs(12 * 3600);
 const WEB_RETRY: Duration = Duration::from_secs(60);
+const BUSY: &str = "这个账号正在另一个游戏里内购，等它结束再试";
 
 /// 一个账号的登录任务。
 pub struct Live {
@@ -162,7 +163,15 @@ pub enum Order {
     Extras(Ask),
     /// 进这个游戏、连它的 GC;`None` 是退出
     Connect(Option<Game>),
+    /// 连上这个游戏的 GC 之后把线路给我
+    Enter(Game, oneshot::Sender<Admission>),
 }
+
+/// 拿着它的时候账号不会换游戏;丢掉就放开。
+#[derive(Clone)]
+pub struct Lease(#[expect(dead_code, reason = "只看还有没有人拿着")] Arc<()>);
+
+pub type Admission = Result<(Wire, Lease), String>;
 
 /// 一次在线期间和 GC 的往来。
 #[derive(Default)]
@@ -171,12 +180,58 @@ struct Coordinator {
     /// 连上 CS2 之后是全部物品的磨损和冷却,跟着 GC 的消息更新
     extras: Option<Arc<Extras>>,
     waiting: Vec<Ask>,
+    /// 等着进游戏拿线路的
+    entering: Vec<(Game, oneshot::Sender<Admission>)>,
+    /// 拿着线路的人,和他们在用的游戏
+    lease: Option<(Game, Weak<()>)>,
 }
 
 impl Coordinator {
+    /// 有人在用或等着用的游戏:这时不能换。
+    fn held(&mut self) -> Option<Game> {
+        self.entering.retain(|(_, sender)| !sender.is_closed());
+        let entering = self.entering.first().map(|(game, _)| *game);
+        entering.or_else(|| self.lease.as_ref().filter(|(_, lease)| lease.strong_count() > 0).map(|(game, _)| *game))
+    }
+
+    /// GC 连上了的话,该把线路交给谁。
+    fn admit(&mut self) -> Vec<(oneshot::Sender<Admission>, Lease)> {
+        let Gc::On(game) = self.state else { return Vec::new() };
+        if self.entering.is_empty() {
+            return Vec::new();
+        }
+        let lease = self.lease.as_ref().filter(|(held, _)| *held == game).and_then(|(_, lease)| lease.upgrade());
+        let lease = lease.unwrap_or_default();
+        self.lease = Some((game, Arc::downgrade(&lease)));
+        self.entering.drain(..).map(|(_, sender)| (sender, Lease(Arc::clone(&lease)))).collect()
+    }
+
     /// 返回要进的游戏(里层 `None` 是退出游戏);外层 `None` 是不用动。
     fn order(&mut self, order: Order) -> Option<Option<Game>> {
+        let held = self.held();
         let game = match order {
+            Order::Enter(_, sender) if sender.is_closed() => return None,
+            Order::Enter(game, sender) => {
+                if held.is_some_and(|held| held != game) {
+                    let _ = sender.send(Err(BUSY.to_owned()));
+                    return None;
+                }
+                self.entering.push((game, sender));
+                if self.state == Gc::On(game) || self.state == Gc::Connecting(game) {
+                    return None;
+                }
+                Some(game)
+            }
+            Order::Extras(ask) if held == Some(Game::Tf2) => {
+                let _ = ask.send(Err(BUSY.to_owned()));
+                return None;
+            }
+            // 正在连 CS2,不能重新进
+            Order::Extras(ask) if held.is_some() && self.extras.is_none() => {
+                self.waiting.push(ask);
+                return None;
+            }
+            Order::Connect(_) if held.is_some() => return None,
             Order::Extras(ask) => {
                 if let Some(extras) = &self.extras {
                     // 等的人已经走了就算了
@@ -218,7 +273,10 @@ impl Coordinator {
                 self.state = Gc::On(Game::Cs2);
             }
             Change::Refused(reason) => {
-                self.answer(&Err(reason));
+                self.answer(&Err(reason.clone()));
+                for (_, sender) in self.entering.drain(..) {
+                    let _ = sender.send(Err(format!("CS2 GC 不让连：{reason}")));
+                }
                 self.extras = None;
                 self.state = Gc::Off;
             }
@@ -412,11 +470,15 @@ impl Task {
         self.status(Status::Online);
         self.shared.send(Event::Changed);
 
+        self.shared.purchase.forget_tokens(&self.key);
         let mut gc = Coordinator::default();
         let mut orders = self.orders.lock().await;
         let mut web_at = Instant::now();
         let mut web_failures = 0;
         loop {
+            for (sender, lease) in gc.admit() {
+                let _ = sender.send(Ok((online.wire(), lease)));
+            }
             tokio::select! {
                 () = self.cancel.cancelled() => {
                     online.log_off().await;
@@ -424,6 +486,10 @@ impl Task {
                 }
                 Some(order) = orders.recv() => {
                     if let Order::Connect(game) = &order {
+                        if gc.held().is_some() {
+                            self.log(Level::Warn, "正在内购，等它结束才能换游戏或断开 GC");
+                            continue;
+                        }
                         self.log(Level::Info, match game {
                             Some(game) => format!("正在连接 {} GC", game.label()),
                             None => "已断开 GC".to_owned(),
@@ -459,6 +525,7 @@ impl Task {
                             self.log(Level::Warn, "TF2 GC 断了，正在重连");
                         }
                     }
+                    Remote::Tokens(tokens) => self.shared.learn_tokens(&self.key, tokens),
                     Remote::Profile { persona, country } => {
                         self.learn(|facts| facts.login_country = country);
                         self.save(|session| session.persona_name = persona);
@@ -600,6 +667,45 @@ mod tests {
         assert_eq!(gc.order(Order::Connect(None)), Some(None));
         assert!(answer.blocking_recv().unwrap().is_err());
         assert_eq!(gc.state, Gc::Off);
+    }
+
+    /// 内购用着的时候,别的事不能让账号换游戏。
+    #[test]
+    fn games_do_not_change_while_someone_is_buying() {
+        use tokio::sync::oneshot::channel;
+
+        let mut gc = Coordinator::default();
+        let ((one, _first), (two, second)) = (channel(), channel());
+        assert_eq!(gc.order(Order::Enter(Game::Tf2, one)), Some(Some(Game::Tf2)));
+        assert!(gc.admit().is_empty(), "还没连上");
+        assert_eq!(gc.order(Order::Enter(Game::Cs2, two)), None);
+        assert!(second.blocking_recv().unwrap().is_err());
+        assert_eq!(gc.order(Order::Connect(Some(Game::Cs2))), None);
+        gc.state = Gc::On(Game::Tf2);
+        let admitted = gc.admit();
+        assert_eq!((admitted.len(), gc.admit().len()), (1, 0));
+        let lease = admitted[0].1.clone();
+        drop(admitted);
+
+        let (ask, answer) = channel();
+        assert_eq!(gc.order(Order::Extras(ask)), None);
+        assert!(answer.blocking_recv().unwrap().is_err());
+        assert_eq!(gc.order(Order::Connect(None)), None);
+        assert_eq!(gc.state, Gc::On(Game::Tf2));
+        drop(lease);
+        assert_eq!(gc.order(Order::Connect(Some(Game::Cs2))), Some(Some(Game::Cs2)), "用完就能换");
+
+        // 等不及走了的不算
+        let (gone, left) = channel();
+        drop(left);
+        assert_eq!(gc.order(Order::Enter(Game::Tf2, gone)), None);
+        let (three, _third) = channel();
+        assert_eq!(gc.order(Order::Enter(Game::Cs2, three)), None, "已经在连了");
+        let (ask, answer) = channel();
+        assert_eq!(gc.order(Order::Extras(ask)), None, "不能重新进游戏");
+        gc.change(Change::Connected(Extras::new()));
+        assert!(answer.blocking_recv().unwrap().is_ok());
+        assert_eq!(gc.admit().len(), 1);
     }
 
     #[test]

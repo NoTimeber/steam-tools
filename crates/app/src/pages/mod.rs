@@ -6,6 +6,7 @@ pub mod inventory;
 pub mod list;
 pub mod market;
 pub mod proxies;
+pub mod purchase;
 pub mod stock;
 pub mod uu;
 

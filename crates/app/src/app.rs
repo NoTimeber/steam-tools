@@ -12,6 +12,7 @@ use crate::logo;
 use crate::memory;
 use crate::pages::buygame::BuyGamePage;
 use crate::pages::list::{self, PAGES, Page};
+use crate::pages::purchase::PurchasePage;
 use crate::pages::uu::UuPage;
 use crate::pages::{Cx, accounts::AccountsPage, inventory::InventoryPage, market::MarketPage, proxies::ProxiesPage};
 
@@ -33,6 +34,7 @@ pub struct ToolApp {
     proxies: ProxiesPage,
     inventory: InventoryPage,
     market: MarketPage,
+    purchase: PurchasePage,
     uu: UuPage,
     buygame: BuyGamePage,
     probing: bool,
@@ -67,6 +69,7 @@ impl ToolApp {
             proxies: ProxiesPage::default(),
             inventory: InventoryPage::default(),
             market: MarketPage::default(),
+            purchase: PurchasePage::default(),
             uu: UuPage::default(),
             buygame: BuyGamePage::default(),
             probing: false,
@@ -86,8 +89,10 @@ impl ToolApp {
         if self.broken.is_none() {
             self.core.restore();
             self.core.start_uu();
-            let Self { core, data, statuses, gcs, log, buygame, .. } = self;
-            buygame.restore(&mut Cx { core, data, statuses, gcs, log });
+            let Self { core, data, statuses, gcs, log, buygame, purchase, .. } = self;
+            let mut cx = Cx { core, data, statuses, gcs, log };
+            buygame.restore(&mut cx);
+            purchase.restore(&mut cx);
         }
     }
 
@@ -138,6 +143,10 @@ impl ToolApp {
                 let mut cx = Cx { core, data, statuses, gcs, log };
                 inventory.handle(Event::Icon(url.clone(), bitmap.clone()), &mut cx);
                 market.handle(Event::Icon(url, bitmap), &mut cx);
+            }
+            Event::Purchase(event) => {
+                let Self { core, data, statuses, gcs, log, purchase, .. } = self;
+                purchase.handle(event, &mut Cx { core, data, statuses, gcs, log });
             }
             Event::Uu(event) => {
                 let Self { core, data, statuses, gcs, log, uu, .. } = self;
@@ -204,7 +213,7 @@ impl ToolApp {
         }
         if matches!(
             self.page,
-            Page::Accounts | Page::Proxies | Page::Inventory | Page::Market | Page::Uu | Page::BuyGame
+            Page::Accounts | Page::Proxies | Page::Inventory | Page::Market | Page::Purchase | Page::Uu | Page::BuyGame
         ) {
             if let Some(error) = &self.broken {
                 ui.column().fill().p(24).gap(16).children(|ui| {
@@ -213,12 +222,15 @@ impl ToolApp {
                 });
                 return;
             }
-            let Self { core, data, statuses, gcs, log, accounts, proxies, inventory, market, uu, page, .. } = self;
+            let Self {
+                core, data, statuses, gcs, log, accounts, proxies, inventory, market, purchase, uu, page, ..
+            } = self;
             let mut cx = Cx { core, data, statuses, gcs, log };
             match page {
                 Page::Accounts => accounts.show(ui, &mut cx),
                 Page::Inventory => inventory.show(ui, &mut cx),
                 Page::Market => market.show(ui, &mut cx),
+                Page::Purchase => purchase.show(ui, &mut cx),
                 Page::Uu => uu.show(ui, &mut cx),
                 _ => proxies.show(ui, &mut cx),
             }
@@ -946,7 +958,7 @@ mod tests {
         let mut app = sample();
         let (name, transaction) = ("demo_user03".to_owned(), "9002".to_owned());
         let payment = store::UnsurePayment { name, transaction, reason: "超时".into() };
-        app.core.store().save_unsure_payment(payment).unwrap();
+        app.core.store().save_unsure_payment(store::Paying::Game, payment).unwrap();
         let ToolApp { core, data, statuses, gcs, log, buygame, .. } = &mut app;
         buygame.restore(&mut Cx { core, data, statuses, gcs, log });
         app.page = Page::BuyGame;
@@ -956,6 +968,108 @@ mod tests {
         window.click(1225.0, 264.0);
         assert_eq!(window.app.buygame.state(), (0, 0));
         assert!(window.app.core.unsure_payments().unwrap().is_empty());
+    }
+
+    fn with_purchase(theme: Theme, size: (f32, f32)) -> Window {
+        use crate::core::purchase::Catalog;
+        use steam::shop::{items::Item, sheet::Prices};
+
+        let item = |line: &str| {
+            let cells: Vec<&str> = line.split('\t').collect();
+            let price = |at: usize| cells[at].parse::<i64>().unwrap();
+            let prices = [("USD", price(3)), ("CNY", price(4)), ("EUR", price(3) * 9 / 10), ("XYZ", 5)];
+            Item {
+                def_index: cells[0].parse().unwrap(),
+                name: cells[1].into(),
+                category: cells[2].into(),
+                prices: Prices(prices.map(|(iso, price)| (iso.to_owned(), price)).into()),
+            }
+        };
+        let items = include_str!("../../steam/data/test/cs2-catalog.tsv").lines().map(item).collect();
+        let mut app = sample();
+        app.page = Page::Purchase;
+        app.handle(Event::Gc("demo_user01".into(), Gc::On(Game::Cs2)));
+        app.purchase.put_sample(Catalog { items, fetched_at: 1_766_800_000 }, "demo_user01");
+        Window::sized(app, theme, size)
+    }
+
+    #[test]
+    fn purchase_shows_goods_carts_and_tasks() {
+        let (light, dark) = theme::themes();
+        let mut seen = vec![Window::new(sample(), light).shot("purchase-accounts")];
+        for (theme, size, look) in
+            [(light, SIZE, "narrow"), (dark, (1440.0, 900.0), "wide"), (light, (1300.0, 820.0), "light")]
+        {
+            let window = with_purchase(theme, size);
+            assert!(window.app.purchase.in_cart() > 0);
+            let pixels = window.shot(&format!("purchase-{look}"));
+            assert!(!seen.contains(&pixels), "{look}");
+            seen.push(pixels);
+        }
+        let mut window = with_purchase(light, (1300.0, 820.0));
+        window.app.purchase.put_major_sample("demo_user01");
+        window.open("major");
+        window.shot("purchase-major");
+    }
+
+    const ADD: (f32, f32) = (700.0, 300.0);
+    const SUBMIT: (f32, f32) = (1226.0, 116.0);
+    const CONFIRM: (f32, f32) = (798.0, 463.0);
+    const PRICES: (f32, f32) = (636.0, 297.0);
+
+    /// 花钱的都要先确认;确认前没有任务。测试里的账号没有真的登录,任务会说不在线。
+    #[test]
+    fn purchases_ask_first() {
+        let light = theme::themes().0;
+        let size = (1300.0, 820.0);
+        let mut window = with_purchase(light, size);
+        let plain = window.shot("purchase-plain")[5];
+        let had = window.app.purchase.in_cart();
+        window.click(ADD.0, ADD.1);
+        assert_eq!(window.app.purchase.in_cart(), had + 1, "加入购物车");
+        window.shot("purchase-added");
+        window.click(SUBMIT.0, SUBMIT.1);
+        assert!(window.app.purchase.asking() && plain != window.shot("purchase-confirm")[5]);
+        assert_eq!(window.app.purchase.task_count(), 1, "只有原来那个编的任务");
+        window.press(cpui::Key::Escape);
+        assert_eq!((window.app.purchase.task_count(), window.app.purchase.in_cart()), (1, had + 1));
+
+        window.click(SUBMIT.0, SUBMIT.1);
+        window.click(CONFIRM.0, CONFIRM.1);
+        assert_eq!((window.app.purchase.task_count(), window.app.purchase.in_cart()), (2, 0));
+        window.wait(|app| app.purchase.newest_error().contains("不在线"));
+        window.click(900.0, 466.0);
+        window.shot("purchase-failed");
+
+        let mut window = with_purchase(light, size);
+        window.app.purchase.put_major_sample("demo_user01");
+        window.open("major");
+        window.click(847.0, 127.0);
+        assert!(window.app.purchase.activating());
+        window.shot("purchase-activate");
+        window.press(cpui::Key::Escape);
+
+        let mut window = with_purchase(light, size);
+        window.click(PRICES.0, PRICES.1);
+        window.shot("purchase-prices");
+    }
+
+    #[test]
+    fn unsure_orders_survive_a_restart() {
+        let mut window = with_purchase(theme::themes().0, (1300.0, 820.0));
+        let (name, transaction) = ("demo_user01".to_owned(), "CS2-1-1".to_owned());
+        let order =
+            store::UnsurePayment { name, transaction, reason: "CS2 20 件 ¥20.00，等成交回应超时".into() };
+        window.app.core.store().save_unsure_payment(store::Paying::InGame, order).unwrap();
+        let ToolApp { core, data, statuses, gcs, log, purchase, .. } = &mut window.app;
+        purchase.restore(&mut Cx { core, data, statuses, gcs, log });
+        window.settle();
+        assert_eq!(window.app.purchase.unsure_count(), 1);
+        window.shot("purchase-unsure");
+        window.click(SUBMIT.0, SUBMIT.1);
+        window.click(CONFIRM.0, CONFIRM.1);
+        assert_eq!(window.app.purchase.task_count(), 1, "没核实不能再买");
+        assert!(window.app.purchase.in_cart() > 0, "购物车还在");
     }
 
     #[test]

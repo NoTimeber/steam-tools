@@ -22,7 +22,7 @@ pub use db::Store;
 pub use groups::Group;
 pub use import::{NewAccount, parse_accounts_text};
 pub use sessions::{Session, session_key};
-pub use unsure::UnsurePayment;
+pub use unsure::{Paying, UnsurePayment};
 pub use uu::{UuBinding, UuToken};
 pub use vault::Vault;
 

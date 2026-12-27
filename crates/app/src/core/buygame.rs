@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use steam::checkout::{Checkout, Order, Package, Paid};
-use store::{UnsurePayment, account_key};
+use store::{Paying, UnsurePayment, account_key};
 use tokio::time::sleep;
 
 use super::{Core, Event, Shared, online, pool};
@@ -119,12 +119,12 @@ impl Core {
 
     /// 付款发出去了、还没核实结果的。
     pub fn unsure_payments(&self) -> Result<Vec<UnsurePayment>, String> {
-        self.store().unsure_payments().map_err(|error| error.to_string())
+        self.store().unsure_payments(Paying::Game).map_err(|error| error.to_string())
     }
 
     /// 用户说这笔已经核实过了。
     pub fn forget_payment(&self, transaction: &str) -> Result<(), String> {
-        self.store().remove_unsure_payment(transaction).map_err(|error| error.to_string())
+        self.store().remove_unsure_payment(Paying::Game, transaction).map_err(|error| error.to_string())
     }
 }
 
@@ -193,7 +193,7 @@ impl Shared {
 
     async fn buy(&self, name: &str, approved: Option<i64>, ids: &[u32]) -> Progress {
         if approved.is_some() {
-            match self.store().has_unsure_payment(name) {
+            match self.store().has_unsure_payment(Paying::Game, name) {
                 Ok(false) => {}
                 Ok(true) => return failed("上次付款的结果还没核实"),
                 Err(error) => return failed(format!("读不出有没有待核实的付款：{error}")),
@@ -227,7 +227,7 @@ impl Shared {
             transaction: transaction.to_owned(),
             reason: reason.to_owned(),
         };
-        let saved = self.store().save_unsure_payment(unsure("付款时软件关了"));
+        let saved = self.store().save_unsure_payment(Paying::Game, unsure("付款时软件关了"));
         if let Err(error) = saved {
             return State::Failed(format!("存不下交易记录，没有付款：{error}"));
         }
@@ -242,14 +242,14 @@ impl Shared {
             }
             Paid::Unsure(reason) => {
                 // 存不上也不要紧,前面那条还在
-                let _ = self.store().save_unsure_payment(unsure(&reason));
+                let _ = self.store().save_unsure_payment(Paying::Game, unsure(&reason));
                 State::Unsure(reason)
             }
         }
     }
 
     fn settled(&self, name: &str, transaction: &str) {
-        let removed = self.store().remove_unsure_payment(transaction);
+        let removed = self.store().remove_unsure_payment(Paying::Game, transaction);
         if let Err(error) = removed {
             self.log(Level::Warn, format!("{name}：交易 {transaction} 有结果了，但待核实的记录没删掉：{error}"));
         }
@@ -333,7 +333,7 @@ mod tests {
         for (paid, kept) in [(Paid::Done, 0), (Paid::Failed("余额不足".into()), 0), (Paid::Unsure("超时".into()), 1)]
         {
             runtime.block_on(shared.pay_once("Fake", "9001", async {
-                assert_eq!(shared.store().unsure_payments().unwrap()[0].transaction, "9001");
+                assert_eq!(shared.store().unsure_payments(Paying::Game).unwrap()[0].transaction, "9001");
                 paid
             }));
             assert_eq!(core.unsure_payments().unwrap().len(), kept);
