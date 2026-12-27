@@ -514,3 +514,20 @@ test('在线期间定时刷新网页 cookie:到点 webLogOn 一次(不重新登�
 	manager.webSessionTick();
 	assert.equal(client.webLogOnCalls, 3, '掉线了不刷');
 });
+
+test('cookie 被拒时马上换一份:webLogOn 后等到新 cookie 返回 true;掉线的账号直接返回 false', async t => {
+	const {manager, last, tick} = setup(t, {timing: {loginTimeoutMs: 600_000}});
+	const attempt = loginWithPassword(manager);
+	const client = last();
+	client.succeed();
+	const pending = manager.refreshWebSession(attempt);
+	assert.equal(client.webLogOnCalls, 2);
+	client.emit('webSession', 'sessionid-2', ['steamLoginSecure=new', 'sessionid=sessionid-2']);
+	tick(100);
+	assert.equal(await pending, true);
+	assert.deepEqual(attempt.cookies, ['steamLoginSecure=new', 'sessionid=sessionid-2']);
+
+	client.emit('disconnected', 3, 'NoConnection');
+	assert.equal(await manager.refreshWebSession(attempt), false);
+	assert.equal(client.webLogOnCalls, 2);
+});

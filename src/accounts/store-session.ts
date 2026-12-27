@@ -93,6 +93,17 @@ export function createStoreSession(options: StoreSessionOptions) {
 		return res.text();
 	}
 
+	/** GET 一个 JSON 接口;返回原文和解析结果(不是 JSON 时 json 为 null,比如没登录被跳回首页) */
+	async function getJson(url: string, label: string): Promise<{text: string; json: any}> {
+		const res = await send(url, {method: 'GET', headers: {Accept: 'application/json, text/plain, */*'}}, label);
+		const text = await res.text();
+		try {
+			return {text, json: JSON.parse(text)};
+		} catch {
+			return {text, json: null};
+		}
+	}
+
 	/** 像网页里的 AJAX 一样 POST 表单,返回解析后的 JSON(不是 JSON 报错) */
 	async function postForm(url: string, form: Record<string, string>, referer: string, label: string): Promise<unknown> {
 		const res = await send(url, {
@@ -120,5 +131,5 @@ export function createStoreSession(options: StoreSessionOptions) {
 		return jar.get(name) ?? '';
 	}
 
-	return {getHtml, postForm, cookie};
+	return {getHtml, getJson, postForm, cookie, cookieHeader};
 }

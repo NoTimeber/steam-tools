@@ -48,7 +48,7 @@ function fakeSteam(overrides: Record<string, string | string[]> = {}) {
 	const sleeps: number[] = [];
 	const checkout = createStoreCheckout({fetch: http, sleep: async ms => void sleeps.push(ms)});
 	const path = (request: Sent) => new URL(request.url).host + new URL(request.url).pathname;
-	return {checkout, sent, sleeps, paths: () => sent.map(path)};
+	return {checkout, http, sent, sleeps, paths: () => sent.map(path)};
 }
 
 const BASE = {cookies: ['steamLoginSecure=x'], sessionid: 'sid-1', userAgent: 'UA', packageIds: [10], country: 'us', currency: 1};
@@ -142,4 +142,52 @@ test('解析 subid:游戏名、区域价、是否可买', async () => {
 test('失败码:已知的翻成中文,未知的给码表提示', () => {
 	assert.equal(describePurchaseResultDetail(2), '余额不足(purchaseresultdetail=2)');
 	assert.match(describePurchaseResultDetail(77), /购买失败 purchaseresultdetail=77/);
+});
+
+const TOKEN_URL = S + '/pointssummary/ajaxgetasyncconfig';
+/** steamLoginSecure:steamid||JWT(exp 是秒) */
+const loginCookie = (exp: number) => 'steamLoginSecure=' + encodeURIComponent('7656||h.' + Buffer.from(json({exp})).toString('base64url') + '.s');
+
+test('商店不认旧 cookie:刷新一次再取令牌,后面的请求都用新 cookie;购物车和交易只建一次', async () => {
+	const steam = fakeSteam({[TOKEN_URL]: ['<html>首页</html>', json({data: {webapi_token: 'NEW'}})]});
+	let refreshed = 0;
+	const result = await steam.checkout.purchasePackages({...BASE, packageIds: [54029], dryRun: false, refreshSession: async () => {
+		refreshed++;
+		return {cookies: ['steamLoginSecure=y'], sessionid: 'sid-2'};
+	}});
+	assert.equal(result.success, true);
+	assert.equal(refreshed, 1);
+	const init = steam.sent.filter(r => r.url.includes('/inittransaction/'));
+	assert.equal(init.length, 1);
+	assert.equal(steam.sent.filter(r => r.url.includes('/finalizetransaction/')).length, 1);
+	assert.equal(init[0]?.headers.Cookie, 'steamLoginSecure=y; sessionid=sid-2');
+	assert.equal(new URLSearchParams(init[0]?.body).get('sessionid'), 'sid-2');
+	assert.ok(steam.sent.find(r => r.url.includes('/AddPackages/'))?.url.endsWith('access_token=NEW'));
+	assert.ok(!json(result.trace).includes('NEW'), '令牌不进 trace');
+});
+
+test('第一次访问商店 302 补发 cookie:带上再请求,结算也带着', async () => {
+	const steam = fakeSteam();
+	let first = true;
+	const http = (async (input: string | URL, init?: RequestInit) => {
+		if (String(input) === TOKEN_URL && first) {
+			first = false;
+			return new Response(null, {status: 302, headers: {location: TOKEN_URL, 'set-cookie': 'browserid=77; path=/; secure'}});
+		}
+		return steam.http(input, init);
+	}) as typeof fetch;
+	const result = await createStoreCheckout({fetch: http}).purchasePackages(BASE);
+	assert.equal(result.transId, '9001');
+	assert.match(steam.sent.find(r => r.url.includes('/inittransaction/'))?.headers.Cookie ?? '', /browserid=77/);
+});
+
+test('刷新后还取不到令牌:登录 cookie 没过期就用它的访问令牌,过期了报清楚且不建购物车', async () => {
+	const later = Math.floor(Date.now() / 1000) + 3600;
+	const alive = fakeSteam({[TOKEN_URL]: '<html>'});
+	await alive.checkout.purchasePackages({...BASE, cookies: [loginCookie(later)], refreshSession: async () => null});
+	assert.match(alive.sent.find(r => r.url.includes('/CreateNewShoppingCart/'))?.url ?? '', /access_token=h\./);
+
+	const dead = fakeSteam({[TOKEN_URL]: '<html>'});
+	await assert.rejects(dead.checkout.purchasePackages({...BASE, cookies: [loginCookie(1000)], refreshSession: async () => null}), /登录 cookie 已过期。没有扣款,请重新登录/);
+	assert.ok(!dead.sent.some(r => r.url.startsWith(W)));
 });

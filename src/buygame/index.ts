@@ -63,6 +63,8 @@ export interface BuyGameServiceOptions {
 	/** 按 attemptId 或账号名(不区分大小写)找会话 */
 	findAttempt(key: string): Attempt | null;
 	cookiesFor(attempt: Attempt): readonly string[];
+	/** 让在线账号换一份新的网页 cookie(不重新登录);没换到返回 false */
+	refreshWebSession?(attempt: Attempt): Promise<boolean>;
 	emit(event: BuyGameEvent, task: PublicBuyGameTask): void;
 	checkout?: StoreCheckout;
 	fetch?: typeof fetch;
@@ -140,6 +142,14 @@ export function createBuyGameService(options: BuyGameServiceOptions) {
 	function findAttempt(key: unknown): Attempt | null {
 		const text = String(key || '').trim();
 		return text ? options.findAttempt(text) : null;
+	}
+
+	/** 商店不认 cookie 时给结算流程用:换新 cookie,换不到返回 null */
+	async function refreshSession(attempt: Attempt) {
+		if (!await options.refreshWebSession?.(attempt)) {
+			return null;
+		}
+		return {cookies: options.cookiesFor(attempt), sessionid: attempt.webSessionID};
 	}
 
 	function emit(task: BuyGameTask, event: BuyGameEvent = 'buygame:task-updated'): void {
@@ -256,7 +266,8 @@ export function createBuyGameService(options: BuyGameServiceOptions) {
 					country: attempt.country || attempt.loginGeoCountry || 'US',
 					currency: attempt.currency,
 					packageIds: account.packageIds,
-					dryRun: task.dryRun
+					dryRun: task.dryRun,
+					refreshSession: () => refreshSession(attempt)
 				});
 				account.transId = result.transId || '';
 				account.spentCents = result.price ? Number(result.price.finalCents) : null;
@@ -307,7 +318,8 @@ export function createBuyGameService(options: BuyGameServiceOptions) {
 				country: attempt.country || attempt.loginGeoCountry || 'CN',
 				currency: attempt.currency,
 				packageIds,
-				dryRun: body.dryRun !== false
+				dryRun: body.dryRun !== false,
+				refreshSession: () => refreshSession(attempt)
 			});
 		} catch (err) {
 			throw buyGameError(500, errorText(err) || '购买失败');

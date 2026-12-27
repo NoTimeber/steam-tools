@@ -780,6 +780,27 @@ export function createSessionManager(options: SessionManagerOptions) {
 		}
 	}
 
+	/** 马上换一份新的网页 cookie 并等它到(别的功能发现 cookie 被拒时用);账号没连着 Steam、超时没等到返回 false */
+	async function refreshWebSession(attempt: Attempt, timeoutMs = 20_000): Promise<boolean> {
+		if (attempt.disposed || !attempt.client?.steamID || attempt.status !== 'web_session') {
+			return false;
+		}
+		const before = attempt.cookies;
+		addLog(attempt, 'info', '网页 cookie 被拒,重新获取');
+		try {
+			attempt.client.webLogOn();
+		} catch (err) {
+			addLog(attempt, 'warn', '重新获取网页 cookie 失败: ' + errorMessage(err));
+			return false;
+		}
+		// webSession 事件每次都会换掉 attempt.cookies 这个数组
+		const deadline = Date.now() + timeoutMs;
+		while (attempt.cookies === before && Date.now() < deadline && !attempt.disposed) {
+			await new Promise(resolve => setTimeout(resolve, 100));
+		}
+		return attempt.cookies !== before && !!attempt.cookies?.length;
+	}
+
 	// ===== steam-user 事件 =====
 
 	function attachSteamEvents(attempt: Attempt, client: SteamClient): void {
@@ -1056,6 +1077,7 @@ export function createSessionManager(options: SessionManagerOptions) {
 		formatSteamError,
 		reconnectTick,
 		webSessionTick,
+		refreshWebSession,
 		restoreAll,
 		start,
 		shutdown
